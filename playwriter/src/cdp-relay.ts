@@ -1196,6 +1196,29 @@ export async function startPlayWriterCDPRelayServer({
     })
   }
 
+  const isOurExtensionOrigin = (origin: string | undefined): boolean => {
+    if (!origin?.startsWith('chrome-extension://')) {
+      return false
+    }
+    return EXTENSION_IDS.includes(origin.slice('chrome-extension://'.length))
+  }
+
+  const isTokenEqual = (candidate: string | null): boolean => {
+    if (!token || candidate === null) {
+      return false
+    }
+    const expected = Buffer.from(token)
+    const actual = Buffer.from(candidate)
+    return actual.length === expected.length && crypto.timingSafeEqual(actual, expected)
+  }
+
+  const hasValidToken = (c: { req: { header: (name: string) => string | undefined; url: string } }): boolean => {
+    const authHeader = c.req.header('authorization') || ''
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null
+    const queryToken = new URL(c.req.url, 'http://localhost').searchParams.get('token')
+    return isTokenEqual(bearerToken) || isTokenEqual(queryToken)
+  }
+
   const app = new Hono()
   // CORS middleware for HTTP endpoints - only allows our specific extension IDs.
   // This prevents other extensions from reading responses via fetch/XHR.
@@ -1204,14 +1227,7 @@ export async function startPlayWriterCDPRelayServer({
     '*',
     cors({
       origin: (origin) => {
-        if (!origin.startsWith('chrome-extension://')) {
-          return null
-        }
-        const extensionId = origin.replace('chrome-extension://', '')
-        if (!EXTENSION_IDS.includes(extensionId)) {
-          return null
-        }
-        return origin
+        return isOurExtensionOrigin(origin) ? origin : null
       },
       allowMethods: ['GET', 'POST', 'HEAD', 'OPTIONS'],
     }),
@@ -2035,25 +2051,13 @@ export async function startPlayWriterCDPRelayServer({
       const origin = c.req.header('origin')
 
       // Validate Origin header if present (Node.js clients don't send it)
-      if (origin) {
-        if (origin.startsWith('chrome-extension://')) {
-          const extensionId = origin.replace('chrome-extension://', '')
-          if (!EXTENSION_IDS.includes(extensionId)) {
-            logger?.log(pc.red(`Rejecting /cdp WebSocket from unknown extension: ${extensionId}`))
-            return c.text('Forbidden', 403)
-          }
-        } else {
-          logger?.log(pc.red(`Rejecting /cdp WebSocket from origin: ${origin}`))
-          return c.text('Forbidden', 403)
-        }
+      if (origin && !isOurExtensionOrigin(origin)) {
+        logger?.log(pc.red(`Rejecting /cdp WebSocket from origin: ${origin}`))
+        return c.text('Forbidden', 403)
       }
 
-      if (token) {
-        const url = new URL(c.req.url, 'http://localhost')
-        const providedToken = url.searchParams.get('token')
-        if (providedToken !== token) {
-          return c.text('Unauthorized', 401)
-        }
+      if (token && !hasValidToken(c)) {
+        return c.text('Unauthorized', 401)
       }
       return next()
     },
@@ -2326,16 +2330,8 @@ export async function startPlayWriterCDPRelayServer({
       // Browsers cannot spoof the Origin header, so this ensures the connection
       // is coming from our specific Chrome Extension, not a malicious website.
       const origin = c.req.header('origin')
-      if (!origin || !origin.startsWith('chrome-extension://')) {
-        logger?.log(
-          pc.red(`Rejecting /extension WebSocket: origin must be chrome-extension://, got: ${origin || 'none'}`),
-        )
-        return c.text('Forbidden', 403)
-      }
-
-      const extensionId = origin.replace('chrome-extension://', '')
-      if (!EXTENSION_IDS.includes(extensionId)) {
-        logger?.log(pc.red(`Rejecting /extension WebSocket from unknown extension: ${extensionId}`))
+      if (!isOurExtensionOrigin(origin)) {
+        logger?.log(pc.red(`Rejecting /extension WebSocket from invalid origin: ${origin || 'none'}`))
         return c.text('Forbidden', 403)
       }
 
@@ -2845,25 +2841,19 @@ export async function startPlayWriterCDPRelayServer({
       }
 
       // Require application/json on POST to force CORS preflight as backup defense.
-      // A text/plain POST is a "simple request" that skips preflight entirely.
+      // Compare exact media type so `text/plain;x=application/json` (which skips preflight) is rejected.
       if (c.req.method === 'POST') {
         const contentType = c.req.header('content-type') || ''
-        if (!contentType.includes('application/json')) {
+        if (contentType.split(';')[0].trim().toLowerCase() !== 'application/json') {
           logger?.log(pc.red(`Rejecting ${c.req.path}: Content-Type must be application/json, got: ${contentType}`))
           return c.text('Content-Type must be application/json', 415)
         }
       }
 
       // When token mode is enabled (remote/serve mode), require authentication.
-      if (token) {
-        const authHeader = c.req.header('authorization') || ''
-        const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null
-        const url = new URL(c.req.url, 'http://localhost')
-        const queryToken = url.searchParams.get('token')
-        if (bearerToken !== token && queryToken !== token) {
-          logger?.log(pc.red(`Rejecting ${c.req.path}: invalid or missing token`))
-          return c.text('Unauthorized', 401)
-        }
+      if (token && !hasValidToken(c)) {
+        logger?.log(pc.red(`Rejecting ${c.req.path}: invalid or missing token`))
+        return c.text('Unauthorized', 401)
       }
 
       return next()

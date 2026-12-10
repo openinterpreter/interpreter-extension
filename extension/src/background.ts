@@ -2594,6 +2594,13 @@ function getTabForCommand(msg: ExtensionCommandMessage): { tabId: number; tab: T
 async function handleCommand(msg: ExtensionCommandMessage): Promise<any> {
   if (msg.method !== 'forwardCDPCommand') return
 
+  if (msg.params.method === 'Target.createTarget' || msg.params.method === 'Page.navigate') {
+    const navigationError = getBlockedNavigationError(msg.params.params?.url || 'about:blank')
+    if (navigationError) {
+      throw new Error(navigationError)
+    }
+  }
+
   const resolved = getTabForCommand(msg)
   let targetTabId = resolved?.tabId
   let targetTab = resolved?.tab
@@ -2869,15 +2876,38 @@ async function removeRestrictedIframes(tabId: number): Promise<number> {
   }
 }
 
+type AttachTabOptions = {
+  skipAttachedEvent?: boolean
+  shareSource?: TabShareSource
+}
+
+// getBlockedNavigationError stops clients from adding extension pages to history, but a tab can
+// already hold one (e.g. a welcome tab the user kept browsing in). Clear those history entries
+// before any CDP client sees the tab, and fail if the tab is currently on an extension page.
+async function removeExtensionPagesFromHistory(debuggee: chrome.debugger.Debuggee): Promise<void> {
+  const { currentIndex, entries } = (await chrome.debugger.sendCommand(
+    debuggee,
+    'Page.getNavigationHistory',
+  )) as Protocol.Page.GetNavigationHistoryResponse
+  const isExtensionPage = (entry: Protocol.Page.NavigationEntry) => {
+    return entry.url.startsWith('chrome-extension://')
+  }
+  const current = entries[currentIndex]
+  if (current && isExtensionPage(current)) {
+    throw new Error('Cannot attach to an extension page')
+  }
+  if (entries.some(isExtensionPage)) {
+    logger.warn('Clearing tab history that contains an extension page:', debuggee.tabId)
+    await chrome.debugger.sendCommand(debuggee, 'Page.resetNavigationHistory')
+  }
+}
+
 async function attachTab(
   tabId: number,
   {
     skipAttachedEvent = false,
     shareSource = 'user',
-  }: {
-    skipAttachedEvent?: boolean
-    shareSource?: TabShareSource
-  } = {},
+  }: AttachTabOptions = {},
 ): Promise<AttachTabResult> {
   const debuggee = { tabId }
   let debuggerAttached = false
@@ -2912,6 +2942,7 @@ async function attachTab(
     logger.debug('Debugger attached successfully to tab:', tabId)
 
     await chrome.debugger.sendCommand(debuggee, 'Page.enable')
+    await removeExtensionPagesFromHistory(debuggee)
 
     // Reapply cached auto-attach for new tabs so OOPIF targets are reported immediately.
     if (autoAttachParams) {
@@ -3151,24 +3182,29 @@ async function resetDebugger(): Promise<void> {
   }
 }
 
-// Our extension IDs - allow attaching to our own extension pages for debugging
+// Our extension IDs: removeRestrictedIframes keeps our own iframes
 const OUR_EXTENSION_IDS = [
   'bboaaphdpllilofamfpommlbafpellnb', // Production extension (Chrome Web Store)
   'pebbngnfojnignonigcnkdilknapkgid', // Dev extension (stable ID from manifest key)
 ]
 
+function isOwnExtensionPage(url: string | undefined): boolean {
+  if (!url?.startsWith('chrome-extension://')) {
+    return false
+  }
+  const extensionId = url.slice('chrome-extension://'.length).split('/')[0]
+  return OUR_EXTENSION_IDS.includes(extensionId)
+}
+
 // undefined URL is for about:blank pages (not restricted) and chrome:// URLs (restricted).
 // We can't distinguish them without the `tabs` permission, so we just let attachment fail.
+// Our own extension pages are restricted too: chrome.debugger can attach to them, and a CDP
+// client there would run with this extension's privileges.
 function isRestrictedUrl(url: string | undefined): boolean {
   if (!url) return false
 
-  // Allow our own extension pages, block all other extensions
-  if (url.startsWith('chrome-extension://')) {
-    const extensionId = url.replace('chrome-extension://', '').split('/')[0]
-    return !OUR_EXTENSION_IDS.includes(extensionId)
-  }
-
   const restrictedPrefixes = [
+    'chrome-extension://',
     'chrome://',
     'devtools://',
     'edge://',
@@ -3176,6 +3212,21 @@ function isRestrictedUrl(url: string | undefined): boolean {
     'https://chromewebstore.google.com/',
   ]
   return restrictedPrefixes.some((prefix) => url.startsWith(prefix))
+}
+
+/**
+ * Error for a URL a CDP client may not open with Target.createTarget or Page.navigate, or null.
+ * Extension pages would give a client extension privileges; chrome.tabs.create resolves relative
+ * URLs against our extension origin, so only absolute URLs pass.
+ */
+function getBlockedNavigationError(url: string): string | null {
+  if (!URL.canParse(url)) {
+    return `Cannot open "${url}": pass an absolute URL.`
+  }
+  if (new URL(url).protocol === 'chrome-extension:') {
+    return 'Playwriter clients cannot open extension pages.'
+  }
+  return null
 }
 
 const icons = {
@@ -3258,51 +3309,79 @@ const icons = {
   },
 } as const
 
+// Last icon sent per tab (undefined key = default icon). tabs.onUpdated fires on every title
+// change, so unchanged tabs are skipped instead of re-sending 4 chrome.action calls.
+const appliedIcons = new Map<
+  number | undefined,
+  { iconConfig: (typeof icons)[keyof typeof icons]; title: string; badgeText: string }
+>()
+
+function updateTabIcon({ tabId, tabUrl }: { tabId: number | undefined; tabUrl: string | undefined }): void {
+  const { connectionState, tabs, errorText } = store.getState()
+  const tabInfo = tabId !== undefined ? tabs.get(tabId) : undefined
+
+  const iconConfig = (() => {
+    if (connectionState === 'extension-replaced') return icons.extensionReplaced
+    if (tabId !== undefined && isRestrictedUrl(tabUrl) && !isOwnExtensionPage(tabUrl)) return icons.restricted
+    if (tabInfo?.state === 'error') return icons.tabError
+    if (tabInfo?.state === 'connecting') return icons.connecting
+    if (tabInfo?.state === 'connected') return icons.connected
+    if (connectionState !== 'connected') return icons.relayUnavailable
+    return icons.idle
+  })()
+
+  const title = (() => {
+    if (connectionState === 'extension-replaced' && errorText) return errorText
+    if (tabInfo?.errorText) return tabInfo.errorText
+    return iconConfig.title
+  })()
+
+  const badgeText = (() => {
+    if (
+      iconConfig === icons.connected ||
+      iconConfig === icons.idle ||
+      iconConfig === icons.restricted
+    ) {
+      const connectedCount = Array.from(tabs.values()).filter((t) => t.state === 'connected').length
+      return connectedCount > 0 ? String(connectedCount) : ''
+    }
+    return iconConfig.badgeText
+  })()
+
+  const applied = appliedIcons.get(tabId)
+  if (applied?.iconConfig === iconConfig && applied.title === title && applied.badgeText === badgeText) return
+  appliedIcons.set(tabId, { iconConfig, title, badgeText })
+
+  void chrome.action.setIcon({ tabId, path: iconConfig.path })
+  void chrome.action.setTitle({ tabId, title })
+  if (iconConfig.badgeColor) void chrome.action.setBadgeBackgroundColor({ tabId, color: iconConfig.badgeColor })
+  void chrome.action.setBadgeText({ tabId, text: badgeText })
+}
+
+let iconsUpdateRunning = false
+let iconsUpdatePending = false
+
+/** Updates every tab's icon. Calls made while a pass runs share one extra pass. */
 async function updateIcons(): Promise<void> {
-  const state = store.getState()
-  const { connectionState, tabs, errorText } = state
-
-  const connectedCount = Array.from(tabs.values()).filter((t) => t.state === 'connected').length
-
-  const allTabs = await chrome.tabs.query({})
-  const tabUrlMap = new Map(allTabs.map((tab) => [tab.id, tab.url]))
-  const allTabIds = [undefined, ...allTabs.map((tab) => tab.id).filter((id): id is number => id !== undefined)]
-
-  for (const tabId of allTabIds) {
-    const tabInfo = tabId !== undefined ? tabs.get(tabId) : undefined
-    const tabUrl = tabId !== undefined ? tabUrlMap.get(tabId) : undefined
-
-    const iconConfig = (() => {
-      if (connectionState === 'extension-replaced') return icons.extensionReplaced
-      if (tabId !== undefined && isRestrictedUrl(tabUrl)) return icons.restricted
-      if (tabInfo?.state === 'error') return icons.tabError
-      if (tabInfo?.state === 'connecting') return icons.connecting
-      if (tabInfo?.state === 'connected') return icons.connected
-      if (connectionState !== 'connected') return icons.relayUnavailable
-      return icons.idle
-    })()
-
-    const title = (() => {
-      if (connectionState === 'extension-replaced' && errorText) return errorText
-      if (tabInfo?.errorText) return tabInfo.errorText
-      return iconConfig.title
-    })()
-
-    const badgeText = (() => {
-      if (
-        iconConfig === icons.connected ||
-        iconConfig === icons.idle ||
-        iconConfig === icons.restricted
-      ) {
-        return connectedCount > 0 ? String(connectedCount) : ''
+  iconsUpdatePending = true
+  if (iconsUpdateRunning) return
+  iconsUpdateRunning = true
+  try {
+    while (iconsUpdatePending) {
+      const allTabs = await chrome.tabs.query({})
+      // Cleared after the await: the loop below reads the latest store state synchronously
+      iconsUpdatePending = false
+      const openTabIds = new Set(allTabs.map((tab) => tab.id).filter((id): id is number => id !== undefined))
+      for (const tabId of appliedIcons.keys()) {
+        if (tabId !== undefined && !openTabIds.has(tabId)) appliedIcons.delete(tabId)
       }
-      return iconConfig.badgeText
-    })()
-
-    void chrome.action.setIcon({ tabId, path: iconConfig.path })
-    void chrome.action.setTitle({ tabId, title })
-    if (iconConfig.badgeColor) void chrome.action.setBadgeBackgroundColor({ tabId, color: iconConfig.badgeColor })
-    void chrome.action.setBadgeText({ tabId, text: badgeText })
+      updateTabIcon({ tabId: undefined, tabUrl: undefined })
+      for (const tab of allTabs) {
+        if (tab.id !== undefined) updateTabIcon({ tabId: tab.id, tabUrl: tab.url })
+      }
+    }
+  } finally {
+    iconsUpdateRunning = false
   }
 }
 
@@ -3469,8 +3548,16 @@ checkMemory()
 chrome.tabs.onRemoved.addListener(onTabRemoved)
 chrome.tabs.onActivated.addListener(onTabActivated)
 chrome.action.onClicked.addListener(onActionClicked)
-chrome.tabs.onUpdated.addListener(() => {
-  void updateIcons()
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  // Detach if an attached tab navigates directly to a chrome-extension:// URL
+  if (changeInfo.url?.startsWith('chrome-extension://') && store.getState().tabs.has(tabId)) {
+    logger.warn('Detaching tab that navigated to an extension page:', tabId)
+    void disconnectTab(tabId)
+    return
+  }
+  // Chrome resets a tab's action icon, title and badge when it loads a new document
+  if (changeInfo.status !== undefined || changeInfo.url !== undefined) appliedIcons.delete(tabId)
+  updateTabIcon({ tabId, tabUrl: tab.url })
 })
 
 chrome.contextMenus?.onClicked.addListener(async (info, tab) => {

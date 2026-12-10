@@ -473,8 +473,23 @@ describe('Relay Core Tests', () => {
   const snapshotTestCases = [
     {
       name: 'hacker-news',
-      url: 'https://news.ycombinator.com/item?id=1',
-      html: null,
+      url: null,
+      html: `<!doctype html>
+        <html>
+          <head><title>Y Combinator | Hacker News</title></head>
+          <body>
+            <header>
+              <a href="news">Hacker News</a>
+              <nav><a href="newest">new</a> | <a href="front">past</a></nav>
+            </header>
+            <main>
+              <article>
+                <a href="http://ycombinator.com">Y Combinator</a>
+                <p>by <a class="hnuser" href="user?id=pg">pg</a></p>
+              </article>
+            </main>
+          </body>
+        </html>`,
       expectedContent: ['role=link', 'Hacker News'],
       waitForCode: js`
         await state.page.locator('a[href="news"]').first().waitFor({ timeout: 10000 });

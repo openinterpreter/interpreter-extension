@@ -1,6 +1,5 @@
 import fs from 'node:fs'
-import path from 'node:path'
-import { LOG_CDP_FILE_PATH } from './utils.js'
+import { LOG_CDP_FILE_PATH, PRIVATE_FILE_MODE, preparePrivateLogFile } from './utils.js'
 
 export type CdpLogEntry = {
   timestamp: string
@@ -16,6 +15,8 @@ export type CdpLogger = {
 }
 
 const DEFAULT_MAX_STRING_LENGTH = Number(process.env.PLAYWRITER_CDP_LOG_MAX_STRING_LENGTH || 2000)
+// Session secrets in headers and cookie results. Header names keep their case, so compare lowercased.
+const REDACTED_KEYS = new Set(['cookie', 'set-cookie', 'authorization', 'proxy-authorization', 'cookies', 'headerstext'])
 
 function truncateString(value: string, maxLength: number): string {
   if (value.length <= maxLength) {
@@ -27,7 +28,10 @@ function truncateString(value: string, maxLength: number): string {
 
 function createTruncatingReplacer({ maxStringLength }: { maxStringLength: number }) {
   const seen = new WeakSet<object>()
-  return (_key: string, value: unknown) => {
+  return (key: string, value: unknown) => {
+    if (REDACTED_KEYS.has(key.toLowerCase())) {
+      return '[redacted]'
+    }
     if (typeof value === 'string') {
       return truncateString(value, maxStringLength)
     }
@@ -46,11 +50,7 @@ export function createCdpLogger({
   maxStringLength,
 }: { logFilePath?: string; maxStringLength?: number } = {}): CdpLogger {
   const resolvedLogFilePath = logFilePath || LOG_CDP_FILE_PATH
-  const logDir = path.dirname(resolvedLogFilePath)
-  if (!fs.existsSync(logDir)) {
-    fs.mkdirSync(logDir, { recursive: true })
-  }
-  fs.writeFileSync(resolvedLogFilePath, '')
+  preparePrivateLogFile(resolvedLogFilePath)
 
   let queue: Promise<void> = Promise.resolve()
   const maxLength = maxStringLength ?? DEFAULT_MAX_STRING_LENGTH
@@ -58,7 +58,7 @@ export function createCdpLogger({
   const log = (entry: CdpLogEntry): void => {
     const replacer = createTruncatingReplacer({ maxStringLength: maxLength })
     const line = JSON.stringify(entry, replacer)
-    queue = queue.then(() => fs.promises.appendFile(resolvedLogFilePath, `${line}\n`))
+    queue = queue.then(() => fs.promises.appendFile(resolvedLogFilePath, `${line}\n`, { mode: PRIVATE_FILE_MODE }))
   }
 
   return {

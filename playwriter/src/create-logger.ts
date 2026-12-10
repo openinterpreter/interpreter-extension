@@ -1,8 +1,7 @@
 import fs from 'node:fs'
-import path from 'node:path'
 import util from 'node:util'
 import stripAnsi from 'strip-ansi'
-import { LOG_FILE_PATH } from './utils.js'
+import { LOG_FILE_PATH, PRIVATE_FILE_MODE, preparePrivateLogFile } from './utils.js'
 
 export type Logger = {
   log(...args: unknown[]): Promise<void>
@@ -12,11 +11,7 @@ export type Logger = {
 
 export function createFileLogger({ logFilePath }: { logFilePath?: string } = {}): Logger {
   const resolvedLogFilePath = logFilePath || LOG_FILE_PATH
-  const logDir = path.dirname(resolvedLogFilePath)
-  if (!fs.existsSync(logDir)) {
-    fs.mkdirSync(logDir, { recursive: true })
-  }
-  fs.writeFileSync(resolvedLogFilePath, '')
+  preparePrivateLogFile(resolvedLogFilePath)
 
   let queue: Promise<void> = Promise.resolve()
 
@@ -26,7 +21,9 @@ export function createFileLogger({ logFilePath }: { logFilePath?: string } = {})
         typeof arg === 'string' ? arg : util.inspect(arg, { depth: null, colors: false, maxStringLength: 1000 }),
       )
       .join(' ')
-    queue = queue.then(() => fs.promises.appendFile(resolvedLogFilePath, stripAnsi(message) + '\n'))
+    queue = queue.then(() =>
+      fs.promises.appendFile(resolvedLogFilePath, stripAnsi(message) + '\n', { mode: PRIVATE_FILE_MODE }),
+    )
     return queue
   }
 
