@@ -52,7 +52,7 @@
     "diff": "^8.0.2",
     "dom-accessibility-api": "^0.7.1",
     "goke": "^6.3.2",
-    "hono": "^4.10.6",
+    "hono": "^4.13.16",
     "picocolors": "^1.1.1",
     "posthtml": "^0.16.7",
     "posthtml-beautify": "^0.7.0",
