@@ -3309,7 +3309,21 @@ export async function startPlayWriterCDPRelayServer({
     latestFrame: clip.latestFrame,
   })
 
-  const cleanupWebClip = async (clipId: string, reason?: string): Promise<boolean> => {
+  const webClipOpQueues = new Map<string, Promise<unknown>>()
+  const runSerializedWebClipOp = async <T>(key: string, fn: () => Promise<T>): Promise<T> => {
+    const prev = webClipOpQueues.get(key) ?? Promise.resolve()
+    const next = prev.catch(() => undefined).then(fn)
+    webClipOpQueues.set(key, next)
+    try {
+      return await next
+    } finally {
+      if (webClipOpQueues.get(key) === next) {
+        webClipOpQueues.delete(key)
+      }
+    }
+  }
+
+  const cleanupWebClipInternal = async (clipId: string, reason?: string): Promise<boolean> => {
     const clip = webClips.get(clipId)
     if (!clip) return false
     webClips.delete(clipId)
@@ -3333,6 +3347,14 @@ export async function startPlayWriterCDPRelayServer({
       }
     }
     return true
+  }
+
+  const cleanupWebClip = async (clipId: string, reason?: string): Promise<boolean> => {
+    const clip = webClips.get(clipId)
+    if (!clip) return false
+    return await runSerializedWebClipOp(`${clip.extensionId}:${clip.chromeTabId}`, () =>
+      cleanupWebClipInternal(clipId, reason),
+    )
   }
 
   return {
@@ -3409,146 +3431,198 @@ export async function startPlayWriterCDPRelayServer({
       })
 
       const chromeTabId = matched.chromeTabId
-      let sessionId = matched.sessionId
-      const existingCapture = currentTabCaptures().find(
-        (cap) => cap.extensionId === extension.id && cap.tabId === chromeTabId,
-      )
-      if (!sessionId && !existingCapture) {
-        const claimed = await sendToExtension({
-          extensionId: extension.id,
-          method: 'claimBrowserTab',
-          params: { chromeTabId },
-          timeout: 10_000,
-        }) as { success?: boolean; sessionId?: string; error?: string }
-        if (claimed.success !== true || !claimed.sessionId) {
-          throw new Error(claimed.error || 'Unable to claim Chrome tab for live region capture')
+      return await runSerializedWebClipOp(`${extension.id}:${chromeTabId}`, async () => {
+        for (const [existingId, existingClip] of Array.from(webClips.entries())) {
+          if (existingClip.extensionId === extension.id && existingClip.chromeTabId === chromeTabId) {
+            await cleanupWebClipInternal(existingId, 'replaced')
+          }
         }
-        sessionId = claimed.sessionId
-      }
 
-      let rect: WebClipRect | null = options.rect ?? null
-      let viewport: WebClipViewport = { width: 1280, height: 800, scrollX: 0, scrollY: 0, devicePixelRatio: 1 }
-      let resolvedUrl = matched.url
-      let resolvedTitle = matched.title || 'Chrome WebClip'
-      try {
-        const regionRes = await sendToExtension({
-          extensionId: extension.id,
-          method: 'getPageRegionRect',
-          params: { chromeTabId, selector: options.selector, scrollIntoView: Boolean(options.selector) },
-          timeout: 5_000,
-        }) as {
-          success?: boolean
-          rect?: WebClipRect | null
-          viewport?: WebClipViewport
-          url?: string
-          title?: string
+        let sessionId = matched.sessionId
+        const existingCapture = currentTabCaptures().find(
+          (cap) => cap.extensionId === extension.id && cap.tabId === chromeTabId,
+        )
+        if (!sessionId && !existingCapture) {
+          const claimed = await sendToExtension({
+            extensionId: extension.id,
+            method: 'claimBrowserTab',
+            params: { chromeTabId },
+            timeout: 10_000,
+          }) as { success?: boolean; sessionId?: string; error?: string }
+          if (claimed.success !== true || !claimed.sessionId) {
+            throw new Error(claimed.error || 'Unable to claim Chrome tab for live region capture')
+          }
+          sessionId = claimed.sessionId
         }
-        if (regionRes.viewport) viewport = regionRes.viewport
-        if (regionRes.url) resolvedUrl = regionRes.url
-        if (regionRes.title) resolvedTitle = regionRes.title
-        if (!rect && regionRes.rect) rect = regionRes.rect
-      } catch {
-        // Use fallback viewport/rect if scripting fails transiently.
-      }
 
-      const clipId = `webclip_${crypto.randomUUID()}`
-      const clip: ActiveWebClip = {
-        clipId,
-        extensionId: extension.id,
-        chromeTabId,
-        sessionId,
-        url: resolvedUrl,
-        title: resolvedTitle,
-        selector: options.selector,
-        rect,
-        viewport,
-        transport: existingCapture ? 'webrtc' : 'screencast',
-        captureId: existingCapture?.captureId,
-        listeners: new Set(),
-      }
-      webClips.set(clipId, clip)
+        let rect: WebClipRect | null = options.rect ?? null
+        let viewport: WebClipViewport = { width: 1280, height: 800, scrollX: 0, scrollY: 0, devicePixelRatio: 1 }
+        let resolvedUrl = matched.url
+        let resolvedTitle = matched.title || 'Chrome WebClip'
+        try {
+          const regionRes = await sendToExtension({
+            extensionId: extension.id,
+            method: 'getPageRegionRect',
+            params: { chromeTabId, selector: options.selector, scrollIntoView: Boolean(options.selector) },
+            timeout: 5_000,
+          }) as {
+            success?: boolean
+            rect?: WebClipRect | null
+            viewport?: WebClipViewport
+            url?: string
+            title?: string
+          }
+          if (regionRes.viewport) viewport = regionRes.viewport
+          if (regionRes.url) resolvedUrl = regionRes.url
+          if (regionRes.title) resolvedTitle = regionRes.title
+          if (!rect && regionRes.rect) rect = regionRes.rect
+        } catch {
+          // Use fallback viewport/rect if scripting fails transiently.
+        }
 
-      if (clip.transport === 'screencast' && sessionId) {
-        const onCdpEvent = ({ event, sessionId: eventSessionId }: { event: CDPEventBase; sessionId?: string }) => {
-          if (event.method !== 'Page.screencastFrame' || eventSessionId !== sessionId) return
-          const frame = event.params as {
-            data?: string
-            sessionId?: number
-            metadata?: { timestamp?: number; deviceWidth?: number; deviceHeight?: number; scrollOffsetX?: number; scrollOffsetY?: number; pageScaleFactor?: number }
-          } | undefined
-          if (!frame?.data) return
-          if (typeof frame.sessionId === 'number') {
-            void sendToExtension({
+        const clipId = `webclip_${crypto.randomUUID()}`
+        const clip: ActiveWebClip = {
+          clipId,
+          extensionId: extension.id,
+          chromeTabId,
+          sessionId,
+          url: resolvedUrl,
+          title: resolvedTitle,
+          selector: options.selector,
+          rect,
+          viewport,
+          transport: existingCapture ? 'webrtc' : 'screencast',
+          captureId: existingCapture?.captureId,
+          listeners: new Set(),
+        }
+        webClips.set(clipId, clip)
+
+        if (clip.transport === 'screencast' && sessionId) {
+          const onCdpEvent = ({ event, sessionId: eventSessionId }: { event: CDPEventBase; sessionId?: string }) => {
+            if (event.method !== 'Page.screencastFrame' || eventSessionId !== sessionId) return
+            const frame = event.params as {
+              data?: string
+              sessionId?: number
+              metadata?: { timestamp?: number; deviceWidth?: number; deviceHeight?: number; scrollOffsetX?: number; scrollOffsetY?: number; pageScaleFactor?: number }
+            } | undefined
+            if (!frame?.data) return
+            if (typeof frame.sessionId === 'number') {
+              void sendToExtension({
+                extensionId: extension.id,
+                method: 'forwardCDPCommand',
+                params: {
+                  sessionId,
+                  method: 'Page.screencastFrameAck',
+                  params: { sessionId: frame.sessionId },
+                  source: 'playwriter',
+                },
+                timeout: 2_000,
+              }).catch(() => {})
+            }
+            const dataUrl = `data:image/jpeg;base64,${frame.data}`
+            const ts = frame.metadata?.timestamp ? frame.metadata.timestamp * 1000 : Date.now()
+            if (frame.metadata?.deviceWidth && frame.metadata?.deviceHeight) {
+              clip.viewport = {
+                ...clip.viewport,
+                width: frame.metadata.deviceWidth,
+                height: frame.metadata.deviceHeight,
+                scrollX: frame.metadata.scrollOffsetX ?? clip.viewport.scrollX,
+                scrollY: frame.metadata.scrollOffsetY ?? clip.viewport.scrollY,
+              }
+            }
+            clip.latestFrame = { dataUrl, timestamp: ts, rect: clip.rect, viewport: clip.viewport }
+            for (const listener of Array.from(clip.listeners)) {
+              try { listener({ type: 'frame', ...clip.latestFrame }) } catch {}
+            }
+          }
+          clip.cdpHandler = onCdpEvent
+          emitter.on('cdp:event', onCdpEvent)
+
+          const stopScreencastCommand = () => sendToExtension({
+            extensionId: extension.id,
+            method: 'forwardCDPCommand',
+            params: { sessionId, method: 'Page.stopScreencast', source: 'playwriter' },
+            timeout: 2_000,
+          }).catch(() => {})
+
+          const startScreencastCommand = () => sendToExtension({
+            extensionId: extension.id,
+            method: 'forwardCDPCommand',
+            params: {
+              sessionId,
+              method: 'Page.startScreencast',
+              params: {
+                format: 'jpeg',
+                quality: options.quality ?? 85,
+                maxWidth: options.maxWidth ?? 1600,
+                maxHeight: options.maxHeight ?? 1200,
+                everyNthFrame: 1,
+              },
+              source: 'playwriter',
+            },
+            timeout: 5_000,
+          })
+
+          await stopScreencastCommand()
+          try {
+            await startScreencastCommand()
+          } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error)
+            if (!/already active/i.test(msg)) {
+              throw error
+            }
+            await new Promise((resolve) => setTimeout(resolve, 100))
+            await stopScreencastCommand()
+            await startScreencastCommand()
+          }
+
+          try {
+            const shot = await sendToExtension({
               extensionId: extension.id,
               method: 'forwardCDPCommand',
               params: {
                 sessionId,
-                method: 'Page.screencastFrameAck',
-                params: { sessionId: frame.sessionId },
+                method: 'Page.captureScreenshot',
+                params: { format: 'jpeg', quality: options.quality ?? 85 },
                 source: 'playwriter',
               },
-              timeout: 2_000,
-            }).catch(() => {})
-          }
-          const dataUrl = `data:image/jpeg;base64,${frame.data}`
-          const ts = frame.metadata?.timestamp ? frame.metadata.timestamp * 1000 : Date.now()
-          if (frame.metadata?.deviceWidth && frame.metadata?.deviceHeight) {
-            clip.viewport = {
-              ...clip.viewport,
-              width: frame.metadata.deviceWidth,
-              height: frame.metadata.deviceHeight,
-              scrollX: frame.metadata.scrollOffsetX ?? clip.viewport.scrollX,
-              scrollY: frame.metadata.scrollOffsetY ?? clip.viewport.scrollY,
+              timeout: 2_500,
+            }) as { data?: string } | undefined
+            if (shot?.data && !clip.latestFrame) {
+              clip.latestFrame = {
+                dataUrl: `data:image/jpeg;base64,${shot.data}`,
+                timestamp: Date.now(),
+                rect: clip.rect,
+                viewport: clip.viewport,
+              }
             }
-          }
-          clip.latestFrame = { dataUrl, timestamp: ts, rect: clip.rect, viewport: clip.viewport }
-          for (const listener of Array.from(clip.listeners)) {
-            try { listener({ type: 'frame', ...clip.latestFrame }) } catch {}
+          } catch {
+            // Live screencast frames will still arrive once page paints.
           }
         }
-        clip.cdpHandler = onCdpEvent
-        emitter.on('cdp:event', onCdpEvent)
 
-        await sendToExtension({
-          extensionId: extension.id,
-          method: 'forwardCDPCommand',
-          params: {
-            sessionId,
-            method: 'Page.startScreencast',
-            params: {
-              format: 'jpeg',
-              quality: options.quality ?? 85,
-              maxWidth: options.maxWidth ?? 1600,
-              maxHeight: options.maxHeight ?? 1200,
-              everyNthFrame: 1,
-            },
-            source: 'playwriter',
-          },
-          timeout: 5_000,
-        })
-      }
+        if (options.selector) {
+          clip.refreshTimer = setInterval(async () => {
+            if (!webClips.has(clipId) || clip.listeners.size === 0) return
+            try {
+              const regionRes = await sendToExtension({
+                extensionId: extension.id,
+                method: 'getPageRegionRect',
+                params: { chromeTabId, selector: options.selector, scrollIntoView: false },
+                timeout: 2_000,
+              }) as { success?: boolean; rect?: WebClipRect | null; viewport?: WebClipViewport }
+              if (regionRes.viewport) clip.viewport = regionRes.viewport
+              if (regionRes.rect) clip.rect = regionRes.rect
+              for (const listener of Array.from(clip.listeners)) {
+                try { listener({ type: 'rect', rect: clip.rect, viewport: clip.viewport }) } catch {}
+              }
+            } catch {}
+          }, 1_000)
+          clip.refreshTimer.unref?.()
+        }
 
-      if (options.selector) {
-        clip.refreshTimer = setInterval(async () => {
-          if (!webClips.has(clipId) || clip.listeners.size === 0) return
-          try {
-            const regionRes = await sendToExtension({
-              extensionId: extension.id,
-              method: 'getPageRegionRect',
-              params: { chromeTabId, selector: options.selector, scrollIntoView: false },
-              timeout: 2_000,
-            }) as { success?: boolean; rect?: WebClipRect | null; viewport?: WebClipViewport }
-            if (regionRes.viewport) clip.viewport = regionRes.viewport
-            if (regionRes.rect) clip.rect = regionRes.rect
-            for (const listener of Array.from(clip.listeners)) {
-              try { listener({ type: 'rect', rect: clip.rect, viewport: clip.viewport }) } catch {}
-            }
-          } catch {}
-        }, 1_000)
-        clip.refreshTimer.unref?.()
-      }
-
-      return serializeWebClip(clip)
+        return serializeWebClip(clip)
+      })
     },
     getWebClip(clipId) {
       const clip = webClips.get(clipId)
