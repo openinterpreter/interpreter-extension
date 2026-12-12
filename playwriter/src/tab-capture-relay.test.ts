@@ -162,3 +162,96 @@ it('starts a WebClip over CDP screencast, streams frames to subscribers, and dis
   unsub()
   expect(await relay.stopWebClip(clip.clipId)).toBe(true)
 })
+
+it('serializes overlapping WebClip starts and clears active screencast state without -32000', async () => {
+  const port = await unusedPort()
+  relay = await startPlayWriterCDPRelayServer({
+    port,
+    host: '127.0.0.1',
+    getAccessPolicy: () => ({
+      permissions: {
+        read: { mode: 'all', allowedPatterns: [] },
+        write: { mode: 'all', allowedPatterns: [] },
+        action: { mode: 'all', allowedPatterns: [] },
+      },
+    }),
+  })
+  socket = new WebSocket(`ws://127.0.0.1:${port}/extension?browser=Chrome&installId=test`, {
+    origin: 'chrome-extension://pebbngnfojnignonigcnkdilknapkgid',
+  })
+  await new Promise<void>((resolve, reject) => {
+    socket!.once('open', resolve)
+    socket!.once('error', reject)
+  })
+
+  let screencastActive = true
+  let stopCalls = 0
+  socket.on('message', (raw) => {
+    const msg = JSON.parse(String(raw))
+    if (msg.method === 'listBrowserTabs') {
+      socket!.send(JSON.stringify({
+        id: msg.id,
+        result: {
+          windows: [{
+            windowId: 1,
+            focused: true,
+            type: 'normal',
+            state: 'normal',
+            tabs: [{
+              chromeTabId: 77,
+              windowId: 1,
+              index: 0,
+              active: true,
+              highlighted: true,
+              pinned: false,
+              title: 'Live Tweet',
+              url: 'https://example.com/tweet',
+              status: 'complete',
+              controlState: 'controllable',
+              shared: true,
+              sessionId: 'pw-tab-1',
+            }],
+          }],
+        },
+      }))
+    } else if (msg.method === 'getPageRegionRect') {
+      socket!.send(JSON.stringify({
+        id: msg.id,
+        result: {
+          success: true,
+          chromeTabId: 77,
+          rect: { x: 20, y: 30, width: 300, height: 180 },
+          viewport: { width: 1200, height: 800, scrollX: 0, scrollY: 0, devicePixelRatio: 1 },
+        },
+      }))
+    } else if (msg.method === 'forwardCDPCommand') {
+      const m = msg.params?.method
+      if (m === 'Page.stopScreencast') {
+        stopCalls += 1
+        screencastActive = false
+        socket!.send(JSON.stringify({ id: msg.id, result: {} }))
+      } else if (m === 'Page.startScreencast') {
+        if (screencastActive) {
+          socket!.send(JSON.stringify({ id: msg.id, error: 'Screencast is already active' }))
+        } else {
+          screencastActive = true
+          socket!.send(JSON.stringify({ id: msg.id, result: {} }))
+        }
+      } else if (m === 'Page.captureScreenshot') {
+        socket!.send(JSON.stringify({ id: msg.id, result: { data: 'c2hvdC0x' } }))
+      } else {
+        socket!.send(JSON.stringify({ id: msg.id, result: {} }))
+      }
+    }
+  })
+
+  const [first, second] = await Promise.all([
+    relay.startWebClip({ chromeTabId: 77, selector: '#tweet' }),
+    relay.startWebClip({ chromeTabId: 77, selector: '#tweet' }),
+  ])
+  expect(first.clipId).not.toBe(second.clipId)
+  expect(second.latestFrame?.dataUrl).toBe('data:image/jpeg;base64,c2hvdC0x')
+  expect(stopCalls).toBeGreaterThanOrEqual(2)
+  expect(relay.getWebClip(first.clipId)).toBeNull()
+  expect(await relay.stopWebClip(second.clipId)).toBe(true)
+})
