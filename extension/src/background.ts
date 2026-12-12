@@ -469,6 +469,14 @@ class ConnectionManager {
         return
       }
 
+      if (message.method === 'getPageRegionRect') {
+        sendMessage({
+          id: message.id,
+          result: await getPageRegionRect(message.params ?? {}),
+        })
+        return
+      }
+
       const response: ExtensionResponseMessage = { id: message.id }
       try {
         response.result = await handleCommand(message as ExtensionCommandMessage)
@@ -926,6 +934,12 @@ async function listBrowserTabs(): Promise<{
     focused: boolean
     type: string
     state: string
+    bounds: {
+      left: number
+      top: number
+      width: number
+      height: number
+    }
     tabs: Array<{
       chromeTabId: number
       windowId: number
@@ -954,6 +968,12 @@ async function listBrowserTabs(): Promise<{
       focused: Boolean(window.focused),
       type: window.type ?? 'unknown',
       state: window.state ?? 'unknown',
+      bounds: {
+        left: window.left ?? 0,
+        top: window.top ?? 0,
+        width: window.width ?? 0,
+        height: window.height ?? 0,
+      },
       tabs: (window.tabs ?? [])
         .filter((tab): tab is chrome.tabs.Tab & { id: number; windowId: number } => {
           return typeof tab.id === 'number' && typeof tab.windowId === 'number'
@@ -1264,7 +1284,7 @@ async function getPageElementInventory(params: {
           : null
 
         for (const element of candidates) {
-          if (elements.length >= maxElementsPerFrame) break
+          if (elements.length >= 2000) break
           if (!isElementVisible(element)) continue
 
           const rect = element.getBoundingClientRect()
@@ -1330,7 +1350,7 @@ async function getPageElementInventory(params: {
             screenBounds: viewportScreenBounds,
           },
           selectionText,
-          elements,
+          elements: elements.slice(0, maxElementsPerFrame),
         }
       },
     })
@@ -1354,6 +1374,101 @@ async function getPageElementInventory(params: {
         selectionText: result.result?.selectionText ?? '',
         elements: result.result?.elements ?? [],
       })),
+    }
+  } catch (error: any) {
+    return { success: false, error: error?.message || String(error) }
+  }
+}
+
+async function getPageRegionRect(params: {
+  chromeTabId?: number
+  frameId?: number
+  selector?: string
+  scrollIntoView?: boolean
+}): Promise<{
+  success: boolean
+  found?: boolean
+  error?: string
+  chromeTabId?: number
+  frameId?: number
+  rect?: { x: number; y: number; width: number; height: number } | null
+  viewport?: {
+    width: number
+    height: number
+    scrollX: number
+    scrollY: number
+    devicePixelRatio: number
+  }
+  url?: string
+  title?: string
+}> {
+  const chromeTabId = Number.isInteger(params.chromeTabId) ? params.chromeTabId : null
+  if (!chromeTabId || chromeTabId < 1) {
+    return { success: false, error: 'chromeTabId is required' }
+  }
+  const frameId = Number.isInteger(params.frameId) && params.frameId! >= 0 ? params.frameId! : 0
+  const selector = typeof params.selector === 'string' && params.selector.trim() ? params.selector.trim() : null
+  const scrollIntoView = params.scrollIntoView === true
+
+  try {
+    await chrome.tabs.get(chromeTabId)
+    const results = await chrome.scripting.executeScript({
+      target: { tabId: chromeTabId, frameIds: [frameId] },
+      args: [selector, scrollIntoView],
+      func: (sel: string | null, shouldScroll: boolean) => {
+        const element = sel ? document.querySelector<HTMLElement>(sel) : null
+        if (sel && !element) {
+          return {
+            success: false as const,
+            found: false,
+            error: `Selector not found: ${sel}`,
+            rect: null,
+            viewport: {
+              width: window.innerWidth,
+              height: window.innerHeight,
+              scrollX: window.scrollX,
+              scrollY: window.scrollY,
+              devicePixelRatio: window.devicePixelRatio || 1,
+            },
+            url: window.location.href,
+            title: document.title || '',
+          }
+        }
+        if (element && shouldScroll) {
+          element.scrollIntoView({ block: 'center', inline: 'nearest' })
+        }
+        const domRect = element ? element.getBoundingClientRect() : null
+        return {
+          success: true as const,
+          found: Boolean(element),
+          rect: domRect
+            ? {
+                x: Math.round(domRect.left),
+                y: Math.round(domRect.top),
+                width: Math.round(domRect.width),
+                height: Math.round(domRect.height),
+              }
+            : null,
+          viewport: {
+            width: window.innerWidth,
+            height: window.innerHeight,
+            scrollX: window.scrollX,
+            scrollY: window.scrollY,
+            devicePixelRatio: window.devicePixelRatio || 1,
+          },
+          url: window.location.href,
+          title: document.title || '',
+        }
+      },
+    })
+    const payload = results[0]?.result
+    if (!payload) {
+      return { success: false, error: 'Unable to inspect page region' }
+    }
+    return {
+      ...payload,
+      chromeTabId,
+      frameId,
     }
   } catch (error: any) {
     return { success: false, error: error?.message || String(error) }
