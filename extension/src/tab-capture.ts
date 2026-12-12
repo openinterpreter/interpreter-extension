@@ -1,4 +1,5 @@
-type Capture = { stream: MediaStream; peer: RTCPeerConnection; audio: AudioContext | null }
+type CropRect = { x: number; y: number; width: number; height: number }
+type Capture = { stream: MediaStream; peer: RTCPeerConnection; audio: AudioContext | null; cropRect?: CropRect }
 const captures = new Map<string, Capture>()
 
 function stop(captureId: string): void {
@@ -25,7 +26,7 @@ async function waitForIce(peer: RTCPeerConnection): Promise<void> {
   })
 }
 
-async function start(message: { captureId: string; streamId: string; tabId: number; title: string }): Promise<void> {
+async function start(message: { captureId: string; streamId: string; tabId: number; title: string; cropRect?: CropRect }): Promise<void> {
   for (const id of captures.keys()) stop(id)
   const mandatory = { chromeMediaSource: 'tab', chromeMediaSourceId: message.streamId }
   const stream = await navigator.mediaDevices.getUserMedia({
@@ -34,7 +35,7 @@ async function start(message: { captureId: string; streamId: string; tabId: numb
   const peer = new RTCPeerConnection({ iceServers: [] })
   const audio = stream.getAudioTracks().length ? new AudioContext() : null
   if (audio) audio.createMediaStreamSource(stream).connect(audio.destination)
-  captures.set(message.captureId, { stream, peer, audio })
+  captures.set(message.captureId, { stream, peer, audio, cropRect: message.cropRect })
   for (const track of stream.getTracks()) {
     peer.addTrack(track, stream)
     track.addEventListener('ended', () => stop(message.captureId), { once: true })
@@ -52,6 +53,7 @@ async function start(message: { captureId: string; streamId: string; tabId: numb
     tabId: message.tabId,
     title: message.title,
     offerSdp,
+    ...(message.cropRect ? { cropRect: message.cropRect } : {}),
   })
 }
 
@@ -59,7 +61,7 @@ chrome.runtime.onMessage.addListener((message: unknown) => {
   if (!message || typeof message !== 'object') return
   const value = message as Record<string, unknown>
   if (value.type === 'interpreter-tab-capture-start') {
-    void start(value as { captureId: string; streamId: string; tabId: number; title: string }).catch((error) => {
+    void start(value as { captureId: string; streamId: string; tabId: number; title: string; cropRect?: CropRect }).catch((error) => {
       if (typeof value.captureId === 'string') stop(value.captureId)
       console.warn('Interpreter tab capture could not start:', error)
     })

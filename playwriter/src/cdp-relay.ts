@@ -63,13 +63,92 @@ function isRestrictedTarget(targetInfo: Protocol.Target.TargetInfo): boolean {
   return blockedPrefixes.some((prefix) => url.startsWith(prefix))
 }
 
+export type WebClipRect = {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export type WebClipViewport = {
+  width: number
+  height: number
+  scrollX: number
+  scrollY: number
+  devicePixelRatio: number
+}
+
+export type WebClipInfo = {
+  clipId: string
+  extensionId: string
+  chromeTabId: number
+  sessionId?: string
+  url: string
+  title: string
+  selector?: string
+  rect: WebClipRect | null
+  viewport: WebClipViewport
+  transport: 'webrtc' | 'screencast'
+  captureId?: string
+  latestFrame?: {
+    dataUrl: string
+    timestamp: number
+    rect: WebClipRect | null
+    viewport: WebClipViewport
+  }
+}
+
+export type WebClipEvent =
+  | {
+      type: 'frame'
+      dataUrl: string
+      timestamp: number
+      rect: WebClipRect | null
+      viewport: WebClipViewport
+    }
+  | {
+      type: 'rect'
+      rect: WebClipRect | null
+      viewport: WebClipViewport
+    }
+  | {
+      type: 'stopped'
+      reason?: string
+    }
+
+export type WebClipInputEvent =
+  | { type: 'click'; x: number; y: number; button?: 'left' | 'right' | 'middle' }
+  | { type: 'move'; x: number; y: number }
+  | { type: 'wheel'; x: number; y: number; deltaX?: number; deltaY?: number }
+
 export type RelayServer = {
   close(): void
   on<K extends keyof RelayServerEvents>(event: K, listener: RelayServerEvents[K]): void
   off<K extends keyof RelayServerEvents>(event: K, listener: RelayServerEvents[K]): void
-  listTabCaptures(): Array<{ captureId: string; tabId: number; title: string; offerSdp: string; createdAt: number }>
+  listTabCaptures(): Array<{
+    captureId: string
+    tabId: number
+    title: string
+    offerSdp: string
+    createdAt: number
+    cropRect?: WebClipRect
+  }>
   answerTabCapture(captureId: string, answerSdp: string): boolean
   stopTabCapture(captureId: string): boolean
+  startWebClip(options: {
+    extensionId?: string
+    chromeTabId?: number
+    url?: string
+    selector?: string
+    rect?: WebClipRect
+    quality?: number
+    maxWidth?: number
+    maxHeight?: number
+  }): Promise<WebClipInfo>
+  getWebClip(clipId: string): WebClipInfo | null
+  subscribeWebClip(clipId: string, listener: (event: WebClipEvent) => void): () => void
+  dispatchWebClipInput(clipId: string, input: WebClipInputEvent): Promise<void>
+  stopWebClip(clipId: string): Promise<boolean>
 }
 
 export async function startPlayWriterCDPRelayServer({
@@ -94,8 +173,21 @@ export async function startPlayWriterCDPRelayServer({
   const extensionDownloadBehavior = new Map<string, Protocol.Browser.SetDownloadBehaviorRequest>()
   const runtimeEnableWaiters = new Map<string, Set<() => void>>()
   const tabCaptures = new Map<string, {
-    extensionId: string; captureId: string; tabId: number; title: string; offerSdp: string; createdAt: number
+    extensionId: string
+    captureId: string
+    tabId: number
+    title: string
+    offerSdp: string
+    createdAt: number
+    cropRect?: WebClipRect
   }>()
+  type ActiveWebClip = WebClipInfo & {
+    listeners: Set<(event: WebClipEvent) => void>
+    refreshTimer?: ReturnType<typeof setInterval>
+    cdpHandler?: (payload: { event: CDPEventBase; sessionId?: string }) => void
+    lastAckSeq?: number
+  }
+  const webClips = new Map<string, ActiveWebClip>()
   const currentTabCaptures = () => {
     const now = Date.now()
     for (const [id, capture] of tabCaptures) {
@@ -302,6 +394,12 @@ export async function startPlayWriterCDPRelayServer({
       focused: boolean
       type: string
       state: string
+      bounds?: {
+        left: number
+        top: number
+        width: number
+        height: number
+      }
       tabs: Array<{
         chromeTabId: number
         windowId: number
@@ -1937,6 +2035,159 @@ export async function startPlayWriterCDPRelayServer({
     }
   })
 
+  app.post('/extension/page-region-rect', async (c) => {
+    try {
+      const body = (await c.req.json()) as {
+        extensionId?: string
+        chromeTabId?: number
+        frameId?: number
+        selector?: string
+        scrollIntoView?: boolean
+      }
+      const { extensionId, chromeTabId, frameId, selector, scrollIntoView } = body
+      if (typeof chromeTabId !== 'number' || !Number.isInteger(chromeTabId) || chromeTabId < 1) {
+        return c.json({ success: false, error: 'chromeTabId is required' }, 400)
+      }
+      const extension = getExtensionConnection(extensionId, { allowFallback: !extensionId })
+      if (!extension) {
+        return c.json({ success: false, error: 'Extension not connected' }, 400)
+      }
+      const browserTabs = await getBrowserTabInventory(extension.id)
+      const browserTab = browserTabs.windows
+        .flatMap((window) => window.tabs)
+        .find((tab) => tab.chromeTabId === chromeTabId)
+      if (!browserTab) {
+        return c.json({ success: false, error: 'Browser tab not found' }, 404)
+      }
+      if (!doesBrowserAccessPolicyAllowUrl(getCurrentAccessPolicy(), browserTab.url, extension.stableKey, 'read')) {
+        return c.json({
+          success: false,
+          error: formatBrowserAccessPolicyErrorMessage({
+            policy: getCurrentAccessPolicy(),
+            attemptedUrl: browserTab.url,
+            action: 'use',
+            currentUrl: browserTab.url,
+            permissionKind: 'read',
+          }),
+        }, 403)
+      }
+
+      const result = await sendToExtension({
+        extensionId: extension.id,
+        method: 'getPageRegionRect',
+        params: { chromeTabId, frameId, selector, scrollIntoView },
+        timeout: 5_000,
+      }) as Record<string, unknown>
+
+      return c.json(result, result.success === true ? 200 : 400)
+    } catch (error: any) {
+      logger?.error('Page region rect endpoint error:', error)
+      return c.json({ success: false, error: error.message || String(error) }, 500)
+    }
+  })
+
+  app.post('/extension/page-eval', async (c) => {
+    try {
+      const body = (await c.req.json()) as {
+        extensionId?: string
+        chromeTabId?: number
+        expression?: string
+        returnByValue?: boolean
+        awaitPromise?: boolean
+      }
+      const { extensionId, chromeTabId, expression, returnByValue = true, awaitPromise = true } = body
+      if (typeof chromeTabId !== 'number' || !Number.isInteger(chromeTabId) || chromeTabId < 1) {
+        return c.json({ success: false, error: 'chromeTabId is required' }, 400)
+      }
+      if (typeof expression !== 'string' || expression.trim().length === 0) {
+        return c.json({ success: false, error: 'expression is required' }, 400)
+      }
+      const extension = getExtensionConnection(extensionId, { allowFallback: !extensionId })
+      if (!extension) {
+        return c.json({ success: false, error: 'Extension not connected' }, 400)
+      }
+      const browserTabs = await getBrowserTabInventory(extension.id)
+      const browserTab = browserTabs.windows
+        .flatMap((window) => window.tabs)
+        .find((tab) => tab.chromeTabId === chromeTabId)
+      if (!browserTab) {
+        return c.json({ success: false, error: 'Browser tab not found' }, 404)
+      }
+      if (!doesBrowserAccessPolicyAllowUrl(getCurrentAccessPolicy(), browserTab.url, extension.stableKey, 'action')) {
+        return c.json({
+          success: false,
+          error: formatBrowserAccessPolicyErrorMessage({
+            policy: getCurrentAccessPolicy(),
+            attemptedUrl: browserTab.url,
+            action: 'use',
+            currentUrl: browserTab.url,
+            permissionKind: 'action',
+          }),
+        }, 403)
+      }
+
+      let sessionId = browserTab.sessionId
+      if (!sessionId) {
+        const claimed = await sendToExtension({
+          extensionId: extension.id,
+          method: 'claimBrowserTab',
+          params: { chromeTabId },
+          timeout: 10_000,
+        }) as { success?: boolean; sessionId?: string; error?: string }
+        if (claimed.success !== true || !claimed.sessionId) {
+          return c.json({ success: false, error: claimed.error || 'Failed to claim Chrome tab' }, 500)
+        }
+        sessionId = claimed.sessionId
+      }
+
+      const evalResult = await sendToExtension({
+        extensionId: extension.id,
+        method: 'forwardCDPCommand',
+        params: {
+          sessionId,
+          method: 'Runtime.evaluate',
+          params: {
+            expression,
+            returnByValue,
+            awaitPromise,
+            userGesture: true,
+          },
+          source: 'playwriter',
+        },
+        timeout: 15_000,
+      }) as {
+        result?: { type?: string; value?: unknown; description?: string }
+        exceptionDetails?: { text?: string; exception?: { description?: string } }
+      }
+
+      if (evalResult?.exceptionDetails) {
+        const errText =
+          evalResult.exceptionDetails.exception?.description ||
+          evalResult.exceptionDetails.text ||
+          'Evaluation threw an exception'
+        return c.json({
+          success: false,
+          chromeTabId,
+          sessionId,
+          error: errText,
+          exceptionDetails: evalResult.exceptionDetails,
+        }, 400)
+      }
+
+      return c.json({
+        success: true,
+        chromeTabId,
+        sessionId,
+        type: evalResult?.result?.type,
+        value: evalResult?.result?.value,
+        description: evalResult?.result?.description,
+      })
+    } catch (error: any) {
+      logger?.error('Page eval endpoint error:', error)
+      return c.json({ success: false, error: error.message || String(error) }, 500)
+    }
+  })
+
   // CDP Discovery Endpoints - Standard Chrome DevTools Protocol HTTP API
   // Allows tools like Playwright to discover the WebSocket URL via http://host:port
   // Spec: https://chromium.googlesource.com/chromium/src/+/main/content/browser/devtools/devtools_http_handler.cc
@@ -2380,7 +2631,7 @@ export async function startPlayWriterCDPRelayServer({
           }
 
           if (message.method === 'tabCaptureOffer') {
-            const { captureId, tabId, title, offerSdp } = message.params
+            const { captureId, tabId, title, offerSdp, cropRect } = message.params
             if (typeof captureId === 'string' && /^[a-zA-Z0-9_-]{16,80}$/.test(captureId)
               && typeof tabId === 'number' && Number.isSafeInteger(tabId) && tabId > 0
               && typeof offerSdp === 'string' && offerSdp.length > 20 && offerSdp.length <= 200_000) {
@@ -2388,6 +2639,7 @@ export async function startPlayWriterCDPRelayServer({
                 extensionId: connectionId, captureId, tabId,
                 title: typeof title === 'string' ? title.slice(0, 200) : 'Shared Chrome tab',
                 offerSdp, createdAt: Date.now(),
+                ...(cropRect && typeof cropRect === 'object' ? { cropRect } : {}),
               })
               emitter.emit('tab-capture:changed')
             }
@@ -3042,9 +3294,52 @@ export async function startPlayWriterCDPRelayServer({
   logger?.log('Extension endpoint:', extensionEndpoint)
   logger?.log('CDP endpoint:', cdpEndpoint)
 
+  const serializeWebClip = (clip: ActiveWebClip): WebClipInfo => ({
+    clipId: clip.clipId,
+    extensionId: clip.extensionId,
+    chromeTabId: clip.chromeTabId,
+    sessionId: clip.sessionId,
+    url: clip.url,
+    title: clip.title,
+    selector: clip.selector,
+    rect: clip.rect,
+    viewport: clip.viewport,
+    transport: clip.transport,
+    captureId: clip.captureId,
+    latestFrame: clip.latestFrame,
+  })
+
+  const cleanupWebClip = async (clipId: string, reason?: string): Promise<boolean> => {
+    const clip = webClips.get(clipId)
+    if (!clip) return false
+    webClips.delete(clipId)
+    if (clip.refreshTimer) clearInterval(clip.refreshTimer)
+    if (clip.cdpHandler) emitter.off('cdp:event', clip.cdpHandler)
+    for (const listener of Array.from(clip.listeners)) {
+      try { listener({ type: 'stopped', reason }) } catch {}
+    }
+    clip.listeners.clear()
+    if (clip.transport === 'screencast' && clip.sessionId) {
+      const stillUsingSession = Array.from(webClips.values()).some(
+        (other) => other.extensionId === clip.extensionId && other.sessionId === clip.sessionId && other.transport === 'screencast',
+      )
+      if (!stillUsingSession) {
+        await sendToExtension({
+          extensionId: clip.extensionId,
+          method: 'forwardCDPCommand',
+          params: { sessionId: clip.sessionId, method: 'Page.stopScreencast', source: 'playwriter' },
+          timeout: 3_000,
+        }).catch(() => {})
+      }
+    }
+    return true
+  }
+
   return {
     listTabCaptures() {
-      return currentTabCaptures().map(({ captureId, tabId, title, offerSdp, createdAt }) => ({ captureId, tabId, title, offerSdp, createdAt }))
+      return currentTabCaptures().map(({ captureId, tabId, title, offerSdp, createdAt, cropRect }) => ({
+        captureId, tabId, title, offerSdp, createdAt, ...(cropRect ? { cropRect } : {}),
+      }))
     },
     answerTabCapture(captureId, answerSdp) {
       if (typeof answerSdp !== 'string' || answerSdp.length < 20 || answerSdp.length > 200_000) return false
@@ -3063,7 +3358,292 @@ export async function startPlayWriterCDPRelayServer({
       emitter.emit('tab-capture:changed')
       return true
     },
+    async startWebClip(options) {
+      const extension = getExtensionConnection(options.extensionId, { allowFallback: !options.extensionId })
+      if (!extension) {
+        throw new Error('Chrome extension is not connected')
+      }
+      const inventory = await getBrowserTabInventory(extension.id)
+      const allTabs = inventory.windows.flatMap((w) => w.tabs.map((t) => ({ win: w, tab: t })))
+      let matched = options.chromeTabId
+        ? allTabs.find((entry) => entry.tab.chromeTabId === options.chromeTabId)?.tab
+        : undefined
+      if (!matched && options.url) {
+        matched =
+          allTabs.find((entry) => entry.tab.url === options.url)?.tab ??
+          allTabs.find((entry) => entry.tab.url.startsWith(options.url!))?.tab
+      }
+      if (!matched && !options.url) {
+        const focusedWin = inventory.windows.find((w) => w.focused) ?? inventory.windows[0]
+        matched = focusedWin?.tabs.find((t) => t.active) ?? focusedWin?.tabs[0] ?? allTabs[0]?.tab
+      }
+
+      if (!matched && options.url) {
+        assertAllowedUrlForPolicy({
+          attemptedUrl: options.url,
+          action: 'open',
+          policyProfileId: extension.stableKey,
+          permissionKind: 'write',
+        })
+        await sendToExtension({
+          extensionId: extension.id,
+          method: 'forwardCDPCommand',
+          params: { method: 'Target.createTarget', params: { url: options.url }, source: 'playwriter' },
+          timeout: 10_000,
+        })
+        await new Promise((r) => setTimeout(r, 900))
+        const updated = await getBrowserTabInventory(extension.id)
+        const updatedTabs = updated.windows.flatMap((w) => w.tabs)
+        matched = updatedTabs.find((t) => t.url === options.url || t.url.startsWith(options.url!)) ?? updatedTabs[updatedTabs.length - 1]
+      }
+
+      if (!matched) {
+        throw new Error('Matching Chrome tab not found')
+      }
+      assertAllowedUrlForPolicy({
+        attemptedUrl: matched.url || options.url || 'this page',
+        action: 'use',
+        currentUrl: matched.url,
+        policyProfileId: extension.stableKey,
+        permissionKind: 'read',
+      })
+
+      const chromeTabId = matched.chromeTabId
+      let sessionId = matched.sessionId
+      const existingCapture = currentTabCaptures().find(
+        (cap) => cap.extensionId === extension.id && cap.tabId === chromeTabId,
+      )
+      if (!sessionId && !existingCapture) {
+        const claimed = await sendToExtension({
+          extensionId: extension.id,
+          method: 'claimBrowserTab',
+          params: { chromeTabId },
+          timeout: 10_000,
+        }) as { success?: boolean; sessionId?: string; error?: string }
+        if (claimed.success !== true || !claimed.sessionId) {
+          throw new Error(claimed.error || 'Unable to claim Chrome tab for live region capture')
+        }
+        sessionId = claimed.sessionId
+      }
+
+      let rect: WebClipRect | null = options.rect ?? null
+      let viewport: WebClipViewport = { width: 1280, height: 800, scrollX: 0, scrollY: 0, devicePixelRatio: 1 }
+      let resolvedUrl = matched.url
+      let resolvedTitle = matched.title || 'Chrome WebClip'
+      try {
+        const regionRes = await sendToExtension({
+          extensionId: extension.id,
+          method: 'getPageRegionRect',
+          params: { chromeTabId, selector: options.selector, scrollIntoView: Boolean(options.selector) },
+          timeout: 5_000,
+        }) as {
+          success?: boolean
+          rect?: WebClipRect | null
+          viewport?: WebClipViewport
+          url?: string
+          title?: string
+        }
+        if (regionRes.viewport) viewport = regionRes.viewport
+        if (regionRes.url) resolvedUrl = regionRes.url
+        if (regionRes.title) resolvedTitle = regionRes.title
+        if (!rect && regionRes.rect) rect = regionRes.rect
+      } catch {
+        // Use fallback viewport/rect if scripting fails transiently.
+      }
+
+      const clipId = `webclip_${crypto.randomUUID()}`
+      const clip: ActiveWebClip = {
+        clipId,
+        extensionId: extension.id,
+        chromeTabId,
+        sessionId,
+        url: resolvedUrl,
+        title: resolvedTitle,
+        selector: options.selector,
+        rect,
+        viewport,
+        transport: existingCapture ? 'webrtc' : 'screencast',
+        captureId: existingCapture?.captureId,
+        listeners: new Set(),
+      }
+      webClips.set(clipId, clip)
+
+      if (clip.transport === 'screencast' && sessionId) {
+        const onCdpEvent = ({ event, sessionId: eventSessionId }: { event: CDPEventBase; sessionId?: string }) => {
+          if (event.method !== 'Page.screencastFrame' || eventSessionId !== sessionId) return
+          const frame = event.params as {
+            data?: string
+            sessionId?: number
+            metadata?: { timestamp?: number; deviceWidth?: number; deviceHeight?: number; scrollOffsetX?: number; scrollOffsetY?: number; pageScaleFactor?: number }
+          } | undefined
+          if (!frame?.data) return
+          if (typeof frame.sessionId === 'number') {
+            void sendToExtension({
+              extensionId: extension.id,
+              method: 'forwardCDPCommand',
+              params: {
+                sessionId,
+                method: 'Page.screencastFrameAck',
+                params: { sessionId: frame.sessionId },
+                source: 'playwriter',
+              },
+              timeout: 2_000,
+            }).catch(() => {})
+          }
+          const dataUrl = `data:image/jpeg;base64,${frame.data}`
+          const ts = frame.metadata?.timestamp ? frame.metadata.timestamp * 1000 : Date.now()
+          if (frame.metadata?.deviceWidth && frame.metadata?.deviceHeight) {
+            clip.viewport = {
+              ...clip.viewport,
+              width: frame.metadata.deviceWidth,
+              height: frame.metadata.deviceHeight,
+              scrollX: frame.metadata.scrollOffsetX ?? clip.viewport.scrollX,
+              scrollY: frame.metadata.scrollOffsetY ?? clip.viewport.scrollY,
+            }
+          }
+          clip.latestFrame = { dataUrl, timestamp: ts, rect: clip.rect, viewport: clip.viewport }
+          for (const listener of Array.from(clip.listeners)) {
+            try { listener({ type: 'frame', ...clip.latestFrame }) } catch {}
+          }
+        }
+        clip.cdpHandler = onCdpEvent
+        emitter.on('cdp:event', onCdpEvent)
+
+        await sendToExtension({
+          extensionId: extension.id,
+          method: 'forwardCDPCommand',
+          params: {
+            sessionId,
+            method: 'Page.startScreencast',
+            params: {
+              format: 'jpeg',
+              quality: options.quality ?? 85,
+              maxWidth: options.maxWidth ?? 1600,
+              maxHeight: options.maxHeight ?? 1200,
+              everyNthFrame: 1,
+            },
+            source: 'playwriter',
+          },
+          timeout: 5_000,
+        })
+      }
+
+      if (options.selector) {
+        clip.refreshTimer = setInterval(async () => {
+          if (!webClips.has(clipId) || clip.listeners.size === 0) return
+          try {
+            const regionRes = await sendToExtension({
+              extensionId: extension.id,
+              method: 'getPageRegionRect',
+              params: { chromeTabId, selector: options.selector, scrollIntoView: false },
+              timeout: 2_000,
+            }) as { success?: boolean; rect?: WebClipRect | null; viewport?: WebClipViewport }
+            if (regionRes.viewport) clip.viewport = regionRes.viewport
+            if (regionRes.rect) clip.rect = regionRes.rect
+            for (const listener of Array.from(clip.listeners)) {
+              try { listener({ type: 'rect', rect: clip.rect, viewport: clip.viewport }) } catch {}
+            }
+          } catch {}
+        }, 1_000)
+        clip.refreshTimer.unref?.()
+      }
+
+      return serializeWebClip(clip)
+    },
+    getWebClip(clipId) {
+      const clip = webClips.get(clipId)
+      return clip ? serializeWebClip(clip) : null
+    },
+    subscribeWebClip(clipId, listener) {
+      const clip = webClips.get(clipId)
+      if (!clip) {
+        listener({ type: 'stopped', reason: 'not_found' })
+        return () => {}
+      }
+      clip.listeners.add(listener)
+      if (clip.latestFrame) {
+        listener({ type: 'frame', ...clip.latestFrame })
+      }
+      return () => {
+        clip.listeners.delete(listener)
+      }
+    },
+    async dispatchWebClipInput(clipId, input) {
+      const clip = webClips.get(clipId)
+      if (!clip) throw new Error('WebClip not found')
+      const extEntry = getExtensionConnection(clip.extensionId)
+      if (!extEntry) throw new Error('Extension disconnected')
+      let sessionId = clip.sessionId
+      if (!sessionId) {
+        const claimed = await sendToExtension({
+          extensionId: clip.extensionId,
+          method: 'claimBrowserTab',
+          params: { chromeTabId: clip.chromeTabId },
+          timeout: 10_000,
+        }) as { success?: boolean; sessionId?: string }
+        sessionId = claimed.sessionId
+        clip.sessionId = sessionId
+      }
+      if (!sessionId) throw new Error('Tab session unavailable')
+      assertAllowedUrlForPolicy({
+        attemptedUrl: clip.url || 'this page',
+        action: 'use',
+        currentUrl: clip.url,
+        policyProfileId: extEntry.stableKey,
+        permissionKind: 'action',
+      })
+      const baseX = clip.rect?.x ?? 0
+      const baseY = clip.rect?.y ?? 0
+      const pageX = Math.round(baseX + input.x)
+      const pageY = Math.round(baseY + input.y)
+      if (input.type === 'click') {
+        const button = input.button ?? 'left'
+        for (const type of ['mousePressed', 'mouseReleased'] as const) {
+          await sendToExtension({
+            extensionId: clip.extensionId,
+            method: 'forwardCDPCommand',
+            params: {
+              sessionId,
+              method: 'Input.dispatchMouseEvent',
+              params: { type, x: pageX, y: pageY, button, clickCount: 1 },
+              source: 'playwriter',
+            },
+            timeout: 3_000,
+          })
+        }
+      } else if (input.type === 'move') {
+        await sendToExtension({
+          extensionId: clip.extensionId,
+          method: 'forwardCDPCommand',
+          params: {
+            sessionId,
+            method: 'Input.dispatchMouseEvent',
+            params: { type: 'mouseMoved', x: pageX, y: pageY },
+            source: 'playwriter',
+          },
+          timeout: 3_000,
+        })
+      } else if (input.type === 'wheel') {
+        await sendToExtension({
+          extensionId: clip.extensionId,
+          method: 'forwardCDPCommand',
+          params: {
+            sessionId,
+            method: 'Input.dispatchMouseEvent',
+            params: { type: 'mouseWheel', x: pageX, y: pageY, deltaX: input.deltaX ?? 0, deltaY: input.deltaY ?? 0 },
+            source: 'playwriter',
+          },
+          timeout: 3_000,
+        })
+      }
+    },
+    stopWebClip(clipId) {
+      return cleanupWebClip(clipId, 'stopped')
+    },
     close() {
+      for (const clipId of Array.from(webClips.keys())) {
+        void cleanupWebClip(clipId, 'server_closed')
+      }
       tabCaptures.clear()
       const { extensions, playwrightClients } = store.getState()
 

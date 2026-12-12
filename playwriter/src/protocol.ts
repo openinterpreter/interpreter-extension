@@ -57,7 +57,13 @@ export type ExtensionPongMessage = {
 export type ExtensionTabCaptureMessage = {
   id?: undefined
   method: 'tabCaptureOffer' | 'tabCaptureStopped'
-  params: { captureId: string; tabId?: number; title?: string; offerSdp?: string }
+  params: {
+    captureId: string
+    tabId?: number
+    title?: string
+    offerSdp?: string
+    cropRect?: { x: number; y: number; width: number; height: number }
+  }
 }
 
 export type ServerPingMessage = {
