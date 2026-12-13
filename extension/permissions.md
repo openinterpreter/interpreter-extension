@@ -8,29 +8,35 @@ Connects browser tabs to local Playwright automation scripts via Chrome DevTools
 
 ### activeTab
 
-Required to attach the Chrome debugger to the current tab when the user clicks the extension icon. Allows the extension to access only the tab that the user explicitly activates.
+Required to attach the Chrome debugger or capture the active tab when the user explicitly clicks the extension icon.
 
 ### debugger
 
-Essential for core functionality. This permission allows the extension to attach Chrome DevTools Protocol (CDP) to tabs selected by the user (via clicking the extension icon). CDP access enables the extension to relay automation commands from local Playwright scripts to the browser, allowing actions like page navigation, element interaction, and JavaScript execution for testing and development purposes.
+Essential for core functionality. Allows the extension to attach Chrome DevTools Protocol (CDP) to user-authorized tabs so local Interpreter Workstation workflows can inspect page structure, evaluate read/write form helpers, and automate navigation across tabs without launching a separate browser.
 
-### tabs (Testing Only - Removed in Production Builds)
+### scripting
 
-**Note: This permission is automatically removed during production builds and is only included in test builds.**
+Used alongside the local relay to query or highlight page element refs inside user-authorized tabs and return structured DOM feedback cleanly without injecting remote scripts.
 
-The tabs permission is only needed during development/testing to:
+### contextMenus
 
-- Access the URL property of tabs for test identification (finding tabs by URL pattern)
-- Query all tabs with full information for test assertions
+Provides right-click context menu actions on tabs and elements (such as connecting or sharing a tab with Interpreter).
 
-In production, the extension functions perfectly without the tabs permission because:
+### offscreen
 
-- Tab event listeners (onRemoved, onActivated, onUpdated) work without it
-- chrome.tabs.create() and chrome.tabs.remove() work without it
-- chrome.tabs.query() for active tab works without it
-- chrome.tabs.get() works without it (returns limited info which is sufficient)
+Creates a Chromium offscreen document strictly to host `tabCapture` WebRTC/MediaStream capture pipelines when the user explicitly shares a tab region as a live WebClip in Interpreter Workstation.
 
-The build process (vite.config.mts) automatically removes this permission when TESTING environment variable is not set.
+### tabCapture
+
+Opt-in permission invoked only on explicit user action to stream a live region of an authorized tab into an Interpreter Workstation side-panel interface.
+
+### tabs
+
+Used to list open foreground and background Chrome tabs (titles, URLs, window IDs, and tab refs), track tab lifecycle (`onRemoved`, `onActivated`, `onUpdated`), and target specific background tabs by `tab_ref` without forcing tab switches.
+
+### windows
+
+Used to read browser window geometry and arrange or focus windows accurately so desktop overlay regions map cleanly to Chrome viewport coordinates.
 
 ### host_permissions (<all_urls>)
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.0.105
+
+### Changes
+
+- **Expose Chrome window bounds, cross-tab `page_eval`, and serialized live WebClips**: Relays Chrome viewport screen bounds for accurate overlay selection mapping, supports bounded JavaScript evaluation across foreground and background tabs by `tab_ref`, and serializes opt-in tab capture streams with an initial seeded frame so live side-panel WebClips render immediately.
+
+### Bug Fixes
+
+- **Harden extension page access, relay auth, logs, and icon state updates**: Tightened local relay auth checks, stabilized tab connection icons, and improved structured relay diagnostics.
+
 ## 0.0.104
 
 ### Changes
