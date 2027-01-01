@@ -93,7 +93,8 @@ function decode(r: unknown): Request | undefined {
   }
   if (exact(r, 'kind tab_ref ref_id text') && (r.kind === 'type' || r.kind === 'append' || r.kind === 'replace')
     && valid(r.tab_ref) && valid(r.ref_id)
-    && typeof r.text === 'string' && /^[^\p{C}\p{Zl}\p{Zp}]{1,160}$/u.test(r.text) && r.text.trim()) {
+    && typeof r.text === 'string' && ((r.kind === 'replace' && r.text === '')
+      || (/^[^\p{C}\p{Zl}\p{Zp}]{1,160}$/u.test(r.text) && r.text.trim()))) {
     return { kind: r.kind, tab_ref: r.tab_ref, ref_id: r.ref_id, text: r.text }
   }
   if (exact(r, 'kind tab_ref ref_id') && r.kind === 'click' && valid(r.tab_ref) && valid(r.ref_id)) {
@@ -118,7 +119,7 @@ type Outcome = 'cancelled' | typeof effects[keyof typeof effects] | 'unknown'
 // The first terminal transition here owns the effect and its receipt.
 export async function pageOperation(sensitive: string, action: Action | null, page: { retain: boolean; cursor?: string; token?: string }) {
   const { retain } = page
-  type Entry = { node: WeakRef<HTMLElement>; label: string; href: string | null; writable: boolean; selectable: boolean; editable: boolean }
+  type Entry = { node: WeakRef<HTMLElement>; label: string; href: string | null; fieldKind?: string; writable: boolean; selectable: boolean; editable: boolean }
   type Position = { token: string; node: WeakRef<Node>; line: number; offset: number }
   const world = globalThis as typeof globalThis & { interpreterElements?: Map<string, Entry>; interpreterPage?: Position }
   const resume = world.interpreterPage
@@ -126,18 +127,51 @@ export async function pageOperation(sensitive: string, action: Action | null, pa
   const editing = 'input,textarea,select,[contenteditable]'
   const privateArea = '[hidden],[inert],[aria-hidden="true"],[contenteditable]'
   const restricted = /pass(word|code|phrase)?|user.?name|login|e.?mail|secret|security|verification|code|otp|pin|token|account|card|credit|debit|cvv|cvc|payment|billing|iban|ssn|auth|key|routing|bank|one.?time/i
-  function plainField(el: HTMLElement): el is HTMLInputElement {
-    if (!el.matches('input:not([type]),input[type="text" i]') || el.closest(privateArea)
+  const textTypes = ['text', 'search', 'email', 'tel', 'number', 'date', 'time']
+  const fieldKind = (el: HTMLElement) => el instanceof window.HTMLInputElement ? el.type
+    : el instanceof window.HTMLTextAreaElement ? 'textarea' : undefined
+  function ordinaryField(el: HTMLInputElement | HTMLTextAreaElement) {
+    if (el.closest(privateArea)
       || el.closest(sensitive) || el.hasAttribute('readonly') || el.hasAttribute('list')
       || el.matches(':disabled,[aria-readonly="true"],[aria-labelledby]')) return false
-    const field = el as HTMLInputElement
-    if (field.type !== 'text' || (field.hasAttribute('autocomplete') && field.autocomplete !== 'off')
-      || field.form?.querySelector(sensitive)) return false
-    const labels = Array.from(field.labels ?? [])
+    const type = fieldKind(el)
+    const autocomplete = el.getAttribute('autocomplete')?.toLowerCase()
+    if ((autocomplete !== null && autocomplete !== undefined && autocomplete !== 'off'
+      && !((type === 'email' || type === 'tel') && autocomplete === type))
+      || el.form?.querySelector(sensitive)) return false
+    const labels = Array.from(el.labels ?? [])
     if (labels.some(l => l.querySelector(sensitive) || l.closest(privateArea))) return false
-    const identity = [el.id, field.name, field.placeholder, el.title, el.getAttribute('aria-label'),
+    const identity = [el.id, el.name, el.placeholder, el.title, el.getAttribute('aria-label'),
       ...labels.map(l => l.innerText)].join(' ').normalize('NFKC').replace(/[\p{C}]/gu, '')
-    return !!identity.trim() && !restricted.test(identity)
+    // A contact-email field may be called Email. Login, account and
+    // autofill credential identifiers still exclude it.
+    return !!identity.trim() && !restricted.test(type === 'email' ? identity.replace(/e[ -]?mail/gi, ' ') : identity)
+  }
+  function plainField(el: HTMLElement): el is HTMLInputElement | HTMLTextAreaElement {
+    return ((el instanceof window.HTMLInputElement && (el.getAttribute('type') === null
+      || textTypes.includes(el.getAttribute('type')!.toLowerCase())) && textTypes.includes(el.type))
+      || el instanceof window.HTMLTextAreaElement) && ordinaryField(el)
+  }
+  function toggleField(el: HTMLElement): el is HTMLInputElement {
+    return el instanceof window.HTMLInputElement && (el.type === 'radio' || el.type === 'checkbox') && ordinaryField(el)
+  }
+  function radioGroup(el: HTMLInputElement) {
+    return el.type === 'radio' && !!el.name
+      ? Array.from(document.querySelectorAll<HTMLInputElement>('input[type="radio" i]'))
+        .filter(peer => peer.name === el.name && peer.form === el.form && peer.getRootNode() === el.getRootNode())
+      : [el]
+  }
+  function validValue(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
+    if (field.maxLength >= 0 && field.maxLength < value.length) return false
+    if (!(field instanceof window.HTMLInputElement) || !['email', 'number', 'date', 'time'].includes(field.type) || value === '') return true
+    const probe = document.createElement('input')
+    probe.type = field.type
+    for (const attr of ['min', 'max', 'step', 'pattern', 'multiple']) {
+      const constraint = field.getAttribute(attr)
+      if (constraint !== null) probe.setAttribute(attr, constraint)
+    }
+    probe.value = value
+    return probe.value === value && probe.validity.valid
   }
   function plainSelect(el: HTMLElement): el is HTMLSelectElement {
     if (!el.matches('select') || el.closest(privateArea) || el.closest(sensitive)
@@ -166,10 +200,11 @@ export async function pageOperation(sensitive: string, action: Action | null, pa
     const bounds = el.getBoundingClientRect()
     if (style.display === 'none' || style.visibility !== 'visible' || Number(style.opacity) === 0
       || !(bounds.width > 0 && bounds.height > 0)) return
-    if (el.matches(editing) && !plainField(el) && !plainSelect(el)) return
+    if (el.matches(editing) && !plainField(el) && !plainSelect(el)
+      && !(toggleField(el) && radioGroup(el).every(toggleField))) return
     if (el.querySelector(editing)) return
     const raw = el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder')
-      || (el.matches('input,select') ? (el as HTMLInputElement).labels?.[0]?.innerText : el.innerText) || ''
+      || (el.matches('input,select,textarea') ? (el as HTMLInputElement).labels?.[0]?.innerText : el.innerText) || ''
     const name = raw.replace(/[\p{C}\s]+/gu, ' ').trim()
     return name.length > 240 ? name.slice(0, 239) + '\u2026' : name
   }
@@ -191,6 +226,16 @@ export async function pageOperation(sensitive: string, action: Action | null, pa
       return item
     }
     const choice = option()
+    const toggle = request.kind === 'click' && element && toggleField(element) ? element : undefined
+    const group = toggle ? radioGroup(toggle) : []
+    const checked = group.map(peer => peer.checked)
+    const toggleBefore = toggle?.checked
+    const toggleAfter = toggle?.type === 'radio' || !toggleBefore
+    const sameGroup = () => {
+      if (!toggle) return false
+      const now = radioGroup(toggle)
+      return now.length === group.length && now.every((peer, i) => peer === group[i] && toggleField(peer))
+    }
     // Values stay inside this short-lived isolated operation. Never send, persist
     // or log the input, and never inspect its value before the field guard.
     const field = element && stored?.editable && plainField(element) && ('text' in request || request.kind === 'key')
@@ -283,7 +328,8 @@ export async function pageOperation(sensitive: string, action: Action | null, pa
             && el.options[index] === dest && dest.label === label,
         }
       }
-      if (!field || el !== field || before === undefined) return
+      if (!field || el !== field || before === undefined
+        || (field instanceof window.HTMLInputElement && !['text', 'search', 'tel'].includes(field.type))) return
       const a = field.selectionStart, b = field.selectionEnd
       if (a === null || b === null) return
       const valid = () => plainField(el) && el.value === before && el.selectionStart === a && el.selectionEnd === b
@@ -367,12 +413,15 @@ export async function pageOperation(sensitive: string, action: Action | null, pa
       if (request.kind === 'back') return !!back && back.valid()
       if (request.kind === 'scroll') return root && root === document.scrollingElement && root.scrollTop === start
         && (request.delta_y < 0 ? root.scrollTop > 0 : root.scrollTop + root.clientHeight < root.scrollHeight)
-      if (!stored || !element || !entries || describe(element) !== stored.label || linkState(element) !== stored.href) return false
+      if (!stored || !element || !entries || describe(element) !== stored.label || linkState(element) !== stored.href
+        || fieldKind(element) !== stored.fieldKind) return false
       if ('text' in request) return field && expected !== undefined && plainField(field) && field.value === before
         && (request.kind !== 'type' || (stored.writable && before === '')) && before !== expected
-        && (field.maxLength < 0 || field.maxLength >= expected.length)
+        && validValue(field, expected)
       if (request.kind === 'select') return stored.selectable && !!choice && option() === choice
       if (request.kind === 'key') return !!keyPlan && keyPlan.valid()
+      if (toggle) return toggleBefore !== toggleAfter && !toggle.indeterminate && sameGroup()
+        && group.every((peer, index) => peer.checked === checked[index])
       return !element.matches('select') && !stored.selectable
     }
     entries?.delete(ref)
@@ -420,11 +469,18 @@ export async function pageOperation(sensitive: string, action: Action | null, pa
               if ((root.scrollTop - start) * request.delta_y > 0) outcome = 'scrolled'
             } else if (request.kind === 'click' && element) {
               element.click()
-              outcome = 'clicked'
+              if (!toggle || (sameDocument() && toggle.isConnected && sameGroup() && fieldKind(toggle) === stored?.fieldKind
+                && toggle.checked === toggleAfter && !toggle.indeterminate
+                && (toggle.type !== 'radio' || group.every(peer => peer.checked === (peer === toggle))))) outcome = 'clicked'
             } else if ('text' in request && field && expected !== undefined) {
               field.value = expected
               field.dispatchEvent(new window.Event('input', { bubbles: true, composed: true }))
-              if (field.isConnected && plainField(field) && field.value === expected) {
+              const verified = () => sameDocument() && field.isConnected && plainField(field)
+                && fieldKind(field) === stored?.fieldKind && field.value === expected
+              if (verified() && (field.type === 'date' || field.type === 'time')) {
+                field.dispatchEvent(new window.Event('change', { bubbles: true }))
+              }
+              if (verified()) {
                 outcome = request.kind === 'append' ? 'appended' : request.kind === 'replace' ? 'replaced' : 'typed'
               }
             } else if (request.kind === 'select' && choice) {
@@ -566,7 +622,7 @@ export async function pageOperation(sensitive: string, action: Action | null, pa
     const writable = retain && !!name && plainField(el) && el.value === ''
     const selectable = retain && !!name && plainSelect(el)
     const editable = retain && !!name && plainField(el)
-    entries?.set(ref_id, { node: new WeakRef(el), label: name, href: linkState(el), writable, selectable, editable })
+    entries?.set(ref_id, { node: new WeakRef(el), label: name, href: linkState(el), fieldKind: fieldKind(el), writable, selectable, editable })
     elements.push({ ref_id, name, writable, selectable, editable })
     named.set(el, name)
     if (elements.length === 80) break
