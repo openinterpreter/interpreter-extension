@@ -89,7 +89,7 @@ jobs:
           [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
           gh api "repos/openinterpreter/interpreter-extension/contents/.github/cws/stage.py?ref=$GITHUB_SHA" \
             -H 'Accept: application/vnd.github.raw+json' > "$RUNNER_TEMP/stage.py"
-          echo "d55ccf40afb2f7cc771265aba28665f42d53fa1206fabe34d457045bc043e1c6  $RUNNER_TEMP/stage.py" | sha256sum --check --status
+          echo "d4a31d6a597891d6f47f2760a1c97cc7a711417f60f0552d005c9bab64d5433e  $RUNNER_TEMP/stage.py" | sha256sum --check --status
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build.outputs.artifact }}

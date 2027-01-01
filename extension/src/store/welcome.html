@@ -3,14 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="dark light" />
+    <meta name="color-scheme" content="light dark" />
     <title>Interpreter</title>
+    <link rel="icon" href="../icons/icon-gray-32.png" />
     <style>
       :root {
         --bg: #ffffff;
         --text: #111111;
         --muted: #666666;
-        --border: rgba(17, 17, 17, 0.12);
+        --button: #111111;
+        --button-text: #ffffff;
       }
 
       @media (prefers-color-scheme: dark) {
@@ -18,7 +20,8 @@
           --bg: #121212;
           --text: #f5f5f5;
           --muted: #a3a3a3;
-          --border: rgba(255, 255, 255, 0.12);
+          --button: #f5f5f5;
+          --button-text: #111111;
         }
       }
 
@@ -31,167 +34,129 @@
         min-height: 100vh;
         display: grid;
         place-items: center;
-        padding: 48px;
+        padding: 32px 24px;
         background: var(--bg);
         color: var(--text);
-        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        font: 1rem/1.6 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
       }
 
       main {
-        width: min(1160px, 100%);
-        display: grid;
-        grid-template-columns: minmax(0, 1.3fr) minmax(360px, 520px);
-        gap: min(7vw, 96px);
-        align-items: center;
+        width: min(440px, 100%);
       }
 
-      .label {
-        margin: 0;
-        color: var(--muted);
-        text-align: left;
-        font-size: 0.95rem;
-        line-height: 1.4;
+      img {
+        display: block;
+        width: 48px;
+        height: 48px;
       }
 
       h1 {
-        margin: 16px 0 0;
-        max-width: 14ch;
-        font-size: clamp(1.55rem, 2.85vw, 2.25rem);
-        line-height: 1.14;
+        margin: 24px 0 0;
+        font-size: 1.6rem;
+        line-height: 1.25;
         font-weight: 500;
-        letter-spacing: -0.04em;
+        letter-spacing: -0.02em;
       }
 
-      .lead {
-        margin: 18px 0 0;
-        max-width: 39ch;
+      p {
+        margin: 12px 0 0;
+      }
+
+      .small,
+      footer {
         color: var(--muted);
-        font-size: 1rem;
-        line-height: 1.7;
+        font-size: 0.9rem;
       }
 
-      .steps {
-        width: 100%;
+      button,
+      .button {
+        display: inline-block;
+        margin: 24px 0 0;
+        padding: 10px 18px;
+        border: 0;
+        border-radius: 8px;
+        background: var(--button);
+        color: var(--button-text);
+        font: inherit;
+        font-weight: 500;
+        text-decoration: none;
+        cursor: pointer;
       }
 
-      .intro {
-        max-width: 620px;
+      button:focus-visible,
+      a:focus-visible {
+        outline: 2px solid currentColor;
+        outline-offset: 3px;
       }
 
-      ol {
-        margin: 0;
-        padding: 0;
-        list-style: none;
-        border-top: 1px solid var(--border);
+      footer {
+        margin-top: 40px;
       }
 
-      li {
-        display: grid;
-        grid-template-columns: 28px minmax(0, 1fr);
-        gap: 16px;
-        padding: 16px 0;
-        border-bottom: 1px solid var(--border);
-        align-items: start;
+      a {
+        color: inherit;
       }
 
-      .number {
-        color: var(--muted);
-        font-size: 0.95rem;
-        line-height: 1.6;
+      [data-show],
+      .if-updated,
+      .updated .if-new {
+        display: none;
       }
 
-      strong {
+      .updated .if-updated,
+      body[data-state='ask'] [data-show~='ask'],
+      body[data-state='declined'] [data-show~='declined'],
+      body[data-state='connecting'] [data-show~='connecting'],
+      body[data-state='open-app'] [data-show~='open-app'],
+      body[data-state='paused'] [data-show~='paused'],
+      body[data-state='connected'] [data-show~='connected'] {
         display: block;
-        font-weight: 500;
-        font-size: 1rem;
-        line-height: 1.4;
-      }
-
-      li p {
-        margin: 4px 0 0;
-        color: var(--muted);
-        font-size: 0.98rem;
-        line-height: 1.55;
-      }
-
-      .note {
-        margin: 16px 0 0;
-        max-width: 32ch;
-        color: var(--muted);
-        font-size: 0.95rem;
-        line-height: 1.6;
-      }
-
-      @media (max-width: 820px) {
-        body {
-          padding: 32px 24px;
-        }
-
-        main {
-          grid-template-columns: 1fr;
-          gap: 32px;
-          align-items: start;
-        }
-
-        .label,
-        h1,
-        .lead,
-        .note {
-          text-align: center;
-        }
-
-        h1 {
-          margin: 12px auto 0;
-        }
-
-        .lead,
-        .note {
-          margin-left: auto;
-          margin-right: auto;
-        }
-
-        .intro {
-          max-width: none;
-        }
       }
     </style>
   </head>
   <body>
-    <main>
-      <section class="intro">
-        <p class="label">Interpreter</p>
-        <h1>Control Chrome from Interpreter.</h1>
-        <p class="lead">
-          If you allow Control Chrome in Interpreter, it can read visible page text, open pages, scroll, click, select and edit eligible plain text fields in all eligible normal tabs
-          of this connected profile, including new tabs. Private windows and protected pages are excluded.
-        </p>
+    <main aria-live="polite">
+      <img src="../icons/icon-gray-128.png" alt="" />
+      <section data-show="ask">
+        <div class="if-updated">
+          <h1>Interpreter for Chrome is updated</h1>
+          <p>It now connects directly to the Interpreter app on your computer, and it needs fewer permissions than before.</p>
+        </div>
+        <div class="if-new">
+          <h1>Connect Chrome to Interpreter</h1>
+          <p>Then Interpreter can work in your Chrome tabs when you ask it to.</p>
+        </div>
       </section>
-      <section class="steps" aria-label="Setup">
-        <ol>
-          <li>
-            <span class="number">1</span>
-            <div>
-              <strong>Open Interpreter</strong>
-              <p>This Chrome profile connects automatically when the app is available.</p>
-            </div>
-          </li>
-          <li>
-            <span class="number">2</span>
-            <div>
-              <strong>Review the request above the composer</strong>
-              <p>Choose whether to allow Control Chrome. Connecting alone does not give access to your tabs.</p>
-            </div>
-          </li>
-          <li>
-            <span class="number">3</span>
-            <div>
-              <strong>Disconnect when you want</strong>
-              <p>Click the connected extension to disconnect this profile. Click again to reconnect. You can revoke access in Interpreter.</p>
-            </div>
-          </li>
-        </ol>
-        <p class="note">If you do not see the button, pin it from Chrome's extensions menu.</p>
+      <section data-show="declined">
+        <h1>Not connected</h1>
+        <p>That is fine. To connect later, click the Interpreter icon in Chrome's toolbar.</p>
       </section>
+      <section data-show="paused">
+        <h1>Disconnected</h1>
+        <p>You disconnected Interpreter. You can connect it again at any time.</p>
+      </section>
+      <section data-show="connecting">
+        <h1>Connecting</h1>
+        <p>Looking for the Interpreter app on your computer.</p>
+      </section>
+      <section data-show="open-app">
+        <h1>Open the Interpreter app</h1>
+        <p>You need version 0.2.285 or newer. This page changes when it is connected.</p>
+        <a class="button" href="https://openinterpreter.com/download" target="_blank" rel="noopener">Get the app</a>
+      </section>
+      <section data-show="connected">
+        <h1>Connected</h1>
+        <p>You can close this page. Interpreter asks you before it uses your tabs.</p>
+        <p class="small">To disconnect, click the Interpreter icon in Chrome's toolbar.</p>
+      </section>
+      <section data-show="ask declined paused">
+        <button id="connect" type="button">Connect to Interpreter</button>
+      </section>
+      <section data-show="ask">
+        <p class="small">Chrome asks you once to allow it. Interpreter still asks you before it uses your tabs, and private windows are left out.</p>
+      </section>
+      <footer><a href="https://www.openinterpreter.com/changelog/chrome" target="_blank" rel="noopener">What's new</a></footer>
     </main>
+    <script type="module" src="../welcome.js"></script>
   </body>
 </html>

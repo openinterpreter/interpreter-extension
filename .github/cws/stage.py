@@ -22,17 +22,20 @@ POLLS = 20
 # Independent of the outer ZIP digest. Update only after reviewing LICENSE and NOTICE.
 LICENSE_SHA256 = "2686e583c7a99286129fe55fbef32dc45ccf687c3c3e4c766f60f94ea63f333b"
 # Exactly the files of the store extension. Nothing else may be submitted.
-FILES = {"LICENSE.txt", "manifest.json", "background.js", "src/welcome.html",
+FILES = {"LICENSE.txt", "manifest.json", "background.js", "welcome.js", "src/welcome.html",
          "icons/GENERATED-FROM-APP-ICON.txt", "icons/icon-gray-16.png", "icons/icon-gray-32.png",
          "icons/icon-gray-48.png", "icons/icon-gray-128.png"}
 # A new permission needs its reason in the store dashboard first, and Chrome asks
 # every user again. Add it there, then here.
-APPROVED_PERMISSIONS = {"nativeMessaging", "alarms", "scripting", "contextMenus", "tabs"}
+APPROVED_PERMISSIONS = {"alarms", "scripting", "contextMenus", "tabs"}
+# Asked for on the extension's own page. Required instead, it would switch the
+# extension off for everyone until they accept a warning.
+APPROVED_OPTIONAL = {"nativeMessaging"}
 APPROVED_HOSTS = {"<all_urls>"}
 
 
 class Stop(Exception):
-    """Only fixed, non-sensitive diagnostics may reach the runner log."""
+    """Only fixed diagnostics and the cleaned reason of the store may reach the runner log."""
 
 
 def require(condition, message):
@@ -69,7 +72,8 @@ def load_manifest(data):
 def verify_permissions(manifest):
     require(set(manifest.get("permissions", [])) <= APPROVED_PERMISSIONS
             and set(manifest.get("host_permissions", [])) <= APPROVED_HOSTS
-            and not {"optional_permissions", "optional_host_permissions", "content_scripts",
+            and set(manifest.get("optional_permissions", [])) <= APPROVED_OPTIONAL
+            and not {"optional_host_permissions", "content_scripts",
                      "externally_connectable", "update_url"} & manifest.keys(),
             "New permission or access: enter its reason in the store dashboard first")
 
@@ -125,6 +129,24 @@ def push_gate(env, event, manifest, read, manifest_at):
     return True
 
 
+def explain(data, token):
+    """The reason in a refused store answer, as one short line without credentials."""
+    try:
+        error = json.loads(data)["error"]
+        details = [d for d in error.get("details", []) if isinstance(d, dict)]
+        fields = [f for d in details for f in d.get("fieldViolations", []) if isinstance(f, dict)]
+        parts = [error.get("status"), error.get("message"), *(d.get("reason") for d in details),
+                 *(d.get("message") for d in details), *(f.get("description") for f in fields)]
+        text = " | ".join(dict.fromkeys(p for p in parts if isinstance(p, str) and p.strip()))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return "no readable reason"
+    if token:
+        text = text.replace(token, "[removed]")
+    text = re.sub(r"(?i)bearer\s+\S+|ya29\.\S+|eyJ\S+|[\w~+/=-]{48,}", "[removed]", text)
+    text = re.sub(r"[^ -~]+|::", " ", text)
+    return text[:1000] or "no readable reason"
+
+
 def request(url, token, body=None):
     # No proxy, redirect following, retries, verbose exceptions or token files.
     parsed = urlsplit(url)
@@ -142,6 +164,10 @@ def request(url, token, body=None):
         path = parsed.path + ("?" + parsed.query if parsed.query else "")
         connection.request("GET" if body is None else "POST", path, body, headers)
         response = connection.getresponse()
+        if response.status != 200 and "https://" + parsed.netloc == STORE:
+            # Only the store says why. Sign-in answers stay out of the log.
+            raise Stop(f"HTTP {response.status} from the Chrome Web Store: "
+                       + explain(response.read(64 * 1024), token))
         require(response.status == 200, f"HTTP {response.status}; check permissions and store state")
         result = json.loads(response.read(1024 * 1024), object_pairs_hook=unique)
         require(isinstance(result, dict) and "error" not in result, "Invalid API response")

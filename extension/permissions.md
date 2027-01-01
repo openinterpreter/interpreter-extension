@@ -1,6 +1,6 @@
 # Chrome Web Store texts for the store extension
 
-These texts are entered in the store dashboard. A new permission needs its reason there first, and Chrome asks every user again. `APPROVED_PERMISSIONS` in `.github/cws/stage.py` lists what the dashboard has.
+These texts are entered in the store dashboard. A new permission needs its reason there first. A new required permission with a warning makes Chrome switch the extension off for everyone until they accept it, so make it optional and ask for it on `src/store/welcome.html`. `APPROVED_PERMISSIONS` and `APPROVED_OPTIONAL` in `.github/cws/stage.py` list what the dashboard has.
 
 ## Single purpose
 
@@ -10,7 +10,7 @@ Lets the Interpreter desktop app, after the user approves it, read and operate t
 
 | Permission | Reason |
 | --- | --- |
-| nativeMessaging | The only connection between the extension and the Interpreter desktop app on the same computer. Without it the extension cannot receive a request or return a result. |
+| nativeMessaging (optional) | Asked for with the button "Connect to Interpreter" on the extension's own page. The only connection between the extension and the Interpreter desktop app on the same computer. Without it the extension cannot receive a request or return a result. |
 | tabs | To list tabs, check that the right tab is still open, and open, switch to or close a tab for the user's task. |
 | scripting | To read visible text, click, scroll, select and fill in text fields on the page. All functions are part of the package. |
 | alarms | To try the connection again after about half a minute when the desktop app was not running. |

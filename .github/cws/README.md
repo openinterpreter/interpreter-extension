@@ -24,7 +24,9 @@ line to `extension/CHANGELOG.md`, merge to `main`.
 - The ZIP must hold exactly the files in `FILES` and the exact source manifest.
   `APPROVED_PERMISSIONS` stops a version that asks for something new, because its
   reason must be entered in the store dashboard first and Chrome asks every user
-  again. Then add it in `stage.py`.
+  again. Then add it in `stage.py`. The only optional permission allowed is
+  `nativeMessaging`, in `APPROVED_OPTIONAL`.
+- If the store refuses a request, the log shows its reason. Credentials are removed.
 - The publisher job checks out no code. It fetches only `stage.py`, compares it
   with the SHA-256 in the workflow, takes the ZIP of the same run by its ID and
   checks its digest again. After any edit to `stage.py` update that value from
@@ -37,9 +39,9 @@ line to `extension/CHANGELOG.md`, merge to `main`.
 ## Two builds
 
 `PRODUCTION` builds the store extension from `src/controlWorker.ts`,
-`src/store/welcome.html` and `manifest.json`. All other builds are the relay
-extension for development and CI from `src/background.ts` and
-`manifest.relay.json`.
+`src/store/welcome.html`, `src/store/welcome.ts` and `manifest.json`. All other
+builds are the relay extension for development and CI from `src/background.ts`
+and `manifest.relay.json`.
 
 ## Production notices
 

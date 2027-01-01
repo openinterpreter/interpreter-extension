@@ -170,8 +170,8 @@ export async function pageOperation(sensitive: string, action: Action | null, pa
     if (el.querySelector(editing)) return
     const raw = el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder')
       || (el.matches('input,select') ? (el as HTMLInputElement).labels?.[0]?.innerText : el.innerText) || ''
-    if (/(?:https?:|www\.)|[a-z0-9_-]{32}/i.test(raw)) return
-    return raw.replace(/[\p{C}\s]+/gu, ' ').trim().slice(0, 240)
+    const name = raw.replace(/[\p{C}\s]+/gu, ' ').trim()
+    return name.length > 240 ? name.slice(0, 239) + '\u2026' : name
   }
   if (action) {
     const { nonce, request, paired, finalCheck } = action
@@ -551,6 +551,7 @@ export async function pageOperation(sensitive: string, action: Action | null, pa
   const entries = retain ? new Map<string, Entry>() : undefined
   world.interpreterElements = entries
   const elements = []
+  const named = new Map<HTMLElement, string>()
   for (const el of document.querySelectorAll<HTMLElement>(
     'a[href],button,input,textarea,select,summary,[role="button"],[role="link"],[role="tab"],[role="menuitem"],[onclick]',
   )) {
@@ -567,9 +568,10 @@ export async function pageOperation(sensitive: string, action: Action | null, pa
     const editable = retain && !!name && plainField(el)
     entries?.set(ref_id, { node: new WeakRef(el), label: name, href: linkState(el), writable, selectable, editable })
     elements.push({ ref_id, name, writable, selectable, editable })
+    named.set(el, name)
     if (elements.length === 80) break
   }
-  // Read only visible text nodes. Never serialize markup, controls, field values or links.
+  // Read the visible text as it is. Never serialize markup, field values or link targets.
   const text: string[] = []
   if (document.body) {
     const walker = document.createTreeWalker(document.body, window.NodeFilter.SHOW_TEXT)
@@ -584,7 +586,7 @@ export async function pageOperation(sensitive: string, action: Action | null, pa
       if (!node) break
       if (i === 1500) { pause(node, 0, 0); break }
       const el = node.parentElement
-      if (!el || el.closest('script,style,noscript,template,form,label,button,a,dialog,svg,[role="textbox"],'
+      if (!el || el.closest('script,style,noscript,template,svg,[role="textbox"],'
         + editing + ',' + privateArea + ',' + sensitive)) continue
       if (el !== document.body && (el.querySelector(sensitive)
         || el.parentElement !== document.body && el.parentElement?.querySelector(sensitive))) continue
@@ -595,17 +597,20 @@ export async function pageOperation(sensitive: string, action: Action | null, pa
       const range = document.createRange()
       range.selectNodeContents(node)
       if (!Array.from(range.getClientRects()).some(r => r.width > 0 && r.height > 0)) continue
+      const control = el.closest<HTMLElement>('a,button')
       const lines = node.nodeValue.split(/\r?\n/)
       for (let j = node === anchor && resume ? resume.line : 0; j < lines.length; j++) {
         const line = lines[j].normalize('NFKC').replace(/[\p{C}\s]+/gu, ' ').trim()
-        if (!line || restricted.test(line)
-          || /[:/@\\]|\d{7}|[a-z0-9_-]{24}/i.test(line.replace(/\b(hours|open|monday|tuesday|wednesday|thursday|friday|saturday|sunday):(?=\s*\d{1,2}:)/ig, '').replace(/\b(?:[01]?\d|2[0-3]):[0-5]\d\b/g, ''))) continue
-        // Apply the exclusions to the entire line before splitting. Avoid
-        // splitting UTF-16 surrogate pairs at a page boundary.
+        // The name of a listed link or button already carries its text.
+        if (!line || (control && named.get(control)?.includes(line))) continue
+        // Long lines continue in the next entry. Split at a space where there
+        // is one, so that a number stays whole, and never inside a surrogate pair.
         let offset = node === anchor && resume && resume.line === j ? resume.offset : 0
         while (offset < line.length) {
           if (text.length === 12) { pause(node, j, offset); break scan }
           let end = Math.min(offset + 96, line.length)
+          const space = end < line.length ? line.lastIndexOf(' ', end - 1) : -1
+          if (space > offset) end = space + 1
           if (end < line.length && /[\uD800-\uDBFF]/.test(line.charAt(end - 1))) end--
           text.push(line.slice(offset, end))
           offset = end
