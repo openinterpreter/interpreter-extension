@@ -1,72 +1,51 @@
 # Chrome Web Store staged review
 
-This workflow handles updates to an existing public extension. Keep it disabled
-until the repository protections, identity policy, dashboard association and
-variables below have been independently verified. The protected job can submit
-for review. A person must decide whether to promote a staged version separately.
+A push to `main` that raises the version in `extension/manifest.json` builds the
+store extension, tests it once and submits it to the Chrome Web Store for staged
+review. No tag, release or approval click is needed. Google reviews it. After
+approval a person publishes it in the store dashboard.
+
+To publish a new version: raise `version` in `extension/manifest.json`, add a
+line to `extension/CHANGELOG.md`, merge to `main`.
 
 ## What runs
 
-- Manual dispatch on upstream main has no inputs. It only runs the build job.
-  From a clean repository root the equivalent is `bash .github/cws/build.sh`
-  with Node 22.24.0, the root Corepack pnpm pin and Python 3.11+. Dependency
-  installation needs the package registry or a populated local store.
-  Store responses and identity test doubles are in memory. No OIDC request,
-  Google connection or artifact upload occurs on this path.
-- Both paths run `python3 -B .github/cws/test_stage.py`, a filtered frozen
-  install without lifecycle scripts, and the existing serial browser-access-policy
-  and relay-state Vitest suites. The extension build runs TypeScript, Vite in
-  production mode and vendored Prism staging once. Full Playwriter CI remains
-  separate. Require its success on main before release. This path needs neither
-  the browser submodule nor a browser download.
-- Only the first attempt of a stable published release on
-  `openinterpreter/interpreter-extension` may proceed. The protected tag must be
-  exactly `extension@<extension/manifest.json version>`. The release target must
-  be main or its SHA. Main, the peeled tag, the event and the workflow must all
-  resolve to that same commit, including after environment approval. A moving
-  main fails closed. No version is changed here.
-- The ZIP has a root manifest equal to the entire source manifest. The build
-  checks its allowed paths, regular files, CRCs, 32 MiB bounds and SHA-256,
-  then passes those bytes to strict local mocks. Only the raw ZIP is uploaded.
-  Its action digest must equal the recorded SHA-256. The new runner retrieves
-  that run's immutable artifact by ID without extraction. It rechecks the digest
-  and manifest before requesting identity and sends that same byte buffer.
-  Only the SHA-256-pinned stdlib publisher is retrieved as code from the release
-  SHA. After reviewing any edit to stage.py, update the literal from
-  `sha256sum .github/cws/stage.py` in the workflow. No checkout, build tools,
-  artifact code or dependency installation run in the publisher.
-- Protect main and release tags before trusting this design. Anyone able to
-  replace this workflow on a trusted tag could replace its checks as well.
+- **Push to main with a changed `extension/manifest.json`.** The build job compares
+  the version with the one before the push. Same or lower version: the job ends
+  green and submits nothing. Pull requests, forks, other branches, tags, new or
+  force-pushed branches never submit.
+- **Manual start on main.** Only the build and a rehearsal with made-up store
+  answers. No sign-in, no upload. Locally the same is
+  `bash .github/cws/build.sh` from a clean repository root with Node 22.24.0,
+  the pinned pnpm and Python 3.11+.
+- Both run `test_stage.py`, a frozen install without lifecycle scripts, the
+  browser-access-policy and relay-state suites, and one production build.
+  Full CI runs separately and is required on `main`.
+- The ZIP must hold exactly the files in `FILES` and the exact source manifest.
+  `APPROVED_PERMISSIONS` stops a version that asks for something new, because its
+  reason must be entered in the store dashboard first and Chrome asks every user
+  again. Then add it in `stage.py`.
+- The publisher job checks out no code. It fetches only `stage.py`, compares it
+  with the SHA-256 in the workflow, takes the ZIP of the same run by its ID and
+  checks its digest again. After any edit to `stage.py` update that value from
+  `sha256sum .github/cws/stage.py`.
+- If `main` has moved on, the version must still be the one on `main`. If a newer
+  version is there, that push submits instead.
+- If the store already has this version, live or in review, the job ends green
+  and does nothing. So a run can be started again after a failure.
+
+## Two builds
+
+`PRODUCTION` builds the store extension from `src/controlWorker.ts`,
+`src/store/welcome.html` and `manifest.json`. All other builds are the relay
+extension for development and CI from `src/background.ts` and
+`manifest.relay.json`.
 
 ## Production notices
 
-The production packager creates one root `LICENSE.txt` inside the ZIP. It
-joins the following unmodified byte sequences, with headings identifying
-the shipped files and two LF separators between sections.
-
-| Input | Attribution |
-| --- | --- |
-| `LICENSE` | Repository license |
-| `NOTICE` | Repository attribution notice |
-| `extension/node_modules/zustand/LICENSE` | Zustand 5.0.8 bundled into background.js |
-| `extension/vendor/prism-1.29.0/LICENSE` | PrismJS 1.29.0 for src/prism.min.js and src/prism-bash.min.js |
-
-The build checks the installed Zustand package name and version, and compares
-both staged PrismJS files byte for byte with the adjacent vendored files.
-This is the vendored PrismJS distribution used by the welcome page. Other
-Prism dependencies in the workspace do not supply these files.
-
-The reviewed SHA-256 of the complete entry is
-`a27c98b1e27752379c21961703c91f06670918912438560683d0a7b55d09f983`.
-Both jobs check that pin independently of the outer ZIP digest. The build
-also checks it before creating the ZIP. The publisher reads the entry
-without extracting or executing any archive content. The manifest and
-development package are untouched.
-
-When updating a dependency or notice, verify the source texts and shipped
-files together. Preserve each source byte including trailing newlines.
-Review the complete entry before changing `LICENSE_SHA256` in `stage.py`
-and refresh the publisher checksum in the workflow.
+`LICENSE.txt` in the ZIP is `LICENSE`, one line break and `NOTICE`, unchanged.
+`LICENSE_SHA256` in `stage.py` pins the result. The store extension contains no
+third-party code. When that changes, add the notice.
 
 ## Required settings for administrators
 
@@ -87,16 +66,11 @@ A different valid pair with a recomputed digest would also pass. Restrict
 edits to these variables and review all three together before approval.
 Neither development nor production IDs are embedded in the workflow.
 
-1. Require reviewed changes and CI on main, including ownership review of the
-   workflow, supporting scripts and build inputs. Limit creation of
-   `extension@*` tags and releases to trusted maintainers, forbid tag updates
-   and deletion, and use immutable releases. Permit only approved pinned actions.
-   Restrict variable administration and disable debug tracing.
-2. Pre-create the **chrome-web-store** environment with required independent
-   reviewers, no self-review or admin bypass, and selected **tags** matching
-   `extension@*` only. Allow no branches. Review the release SHA, workflow,
-   ZIP digest and target before approval. Confirm no other store writer or
-   pending draft operation. Never rely on an auto-created environment.
+1. Protect `main`: CI required, no force pushes, no deletion. Anyone who can change
+   this workflow or its scripts on `main` can change these checks. Restrict who
+   can edit the variables.
+2. Environment **chrome-web-store**: deployments only from the branch `main`, no
+   tags. No required reviewer, otherwise every version waits for a click.
 3. Enable IAM, Resource Manager, Security Token Service, Service Account
    Credentials and Chrome Web Store APIs as applicable. Link the dedicated
    service account email under the correct publisher's dashboard Account
@@ -116,10 +90,9 @@ assertion.repository_id == '<repository-id>' &&
 assertion.repository == 'openinterpreter/interpreter-extension' &&
 assertion.environment == 'chrome-web-store' &&
 assertion.runner_environment == 'github-hosted' &&
-assertion.event_name == 'release' && assertion.run_attempt == '1' &&
-assertion.ref_type == 'tag' &&
-assertion.ref.matches('^refs/tags/extension@[0-9]+([.][0-9]+){0,3}$') &&
-assertion.workflow_ref == 'openinterpreter/interpreter-extension/.github/workflows/chrome-web-store.yml@' + assertion.ref &&
+assertion.event_name == 'push' &&
+assertion.ref_type == 'branch' && assertion.ref == 'refs/heads/main' &&
+assertion.workflow_ref == 'openinterpreter/interpreter-extension/.github/workflows/chrome-web-store.yml@refs/heads/main' &&
 assertion.workflow_sha == assertion.sha
 ```
 
@@ -148,21 +121,17 @@ STAGED_PUBLISH, warnings blocking and review enabled by default.
 An async upload may omit crxVersion. fetchStatus provides neither an upload
 identifier nor an unsubmitted draft version or digest. It cannot bind a draft
 atomically to :publish. Keep other writers excluded for the whole operation.
-The local ZIP and its hash are verified before upload. Final success requires
-submittedItemRevisionStatus STAGED with the exact new crxVersion in every
-channel and an unchanged prior public revision. Published, stale, rejected,
-unknown and mixed versions never count as staged. Pending review can outlast
-the job. Both polling phases allow 20 reads with 10-second waits, 15-second
-socket timeouts and an overall 20-minute job limit.
+The local ZIP and its hash are verified before upload. The job succeeds when the
+store shows the exact new version as PENDING_REVIEW or STAGED and the public
+version is unchanged. A review can take days, the job does not wait for it. Both
+polling phases allow 20 reads with 10-second waits, 15-second socket timeouts and
+an overall 20-minute job limit.
 
-On failure, check the last phase and inspect the dashboard privately. Reconcile
-the submitted version, review status and upload history before any action.
-Never retry an uncertain submission. No automatic promotion, cancellation,
-rollback or second submission is implemented. Job serialization, first-attempt
-gating and store checks reduce duplicate risk. The API supplies no transactional
-exactly-once guarantee. The pair checksum guards configuration mistakes, not
-a malicious administrator. Neither live permissions nor store behavior can be
-verified by a local rehearsal.
+Another version in review or a rejected one stops the job. Cancel or finish it in
+the dashboard, then start the failed run again. On any other failure look at the
+last phase and at the dashboard first. Nothing is promoted, cancelled or rolled
+back by itself. The pair checksum guards against configuration mistakes, not
+against a malicious administrator.
 
 ## Official references
 
@@ -174,7 +143,7 @@ verified by a local rehearsal.
   [publish](https://developer.chrome.com/docs/webstore/api/reference/rest/v2/publishers.items/publish),
   [fetchStatus](https://developer.chrome.com/docs/webstore/api/reference/rest/v2/publishers.items/fetchStatus),
   [ItemState](https://developer.chrome.com/docs/webstore/api/reference/rest/v2/ItemState)
-- [GitHub release events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release),
+- [GitHub push events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#push),
   [environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments),
   [OIDC claims](https://docs.github.com/en/actions/reference/security/oidc),
   [OIDC requests](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-cloud-providers),

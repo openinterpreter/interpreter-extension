@@ -1,4 +1,4 @@
-"""Trusted release gate and staged-only Chrome Web Store v2 client. Stdlib only."""
+"""Trusted push gate and staged-only Chrome Web Store v2 client. Stdlib only."""
 import hashlib
 import http.client
 import io
@@ -15,11 +15,20 @@ from urllib.parse import quote, urlsplit
 
 REPO = "openinterpreter/interpreter-extension"
 WORKFLOW = ".github/workflows/chrome-web-store.yml"
+MAIN = "refs/heads/main"
 STORE = "https://chromewebstore.googleapis.com"
 MAX_BYTES = 32 * 1024 * 1024
 POLLS = 20
-# Independent of the outer ZIP digest. Update only after reviewing all four inputs.
-LICENSE_SHA256 = "a27c98b1e27752379c21961703c91f06670918912438560683d0a7b55d09f983"
+# Independent of the outer ZIP digest. Update only after reviewing LICENSE and NOTICE.
+LICENSE_SHA256 = "2686e583c7a99286129fe55fbef32dc45ccf687c3c3e4c766f60f94ea63f333b"
+# Exactly the files of the store extension. Nothing else may be submitted.
+FILES = {"LICENSE.txt", "manifest.json", "background.js", "src/welcome.html",
+         "icons/GENERATED-FROM-APP-ICON.txt", "icons/icon-gray-16.png", "icons/icon-gray-32.png",
+         "icons/icon-gray-48.png", "icons/icon-gray-128.png"}
+# A new permission needs its reason in the store dashboard first, and Chrome asks
+# every user again. Add it there, then here.
+APPROVED_PERMISSIONS = {"nativeMessaging", "alarms", "scripting", "contextMenus", "tabs"}
+APPROVED_HOSTS = {"<all_urls>"}
 
 
 class Stop(Exception):
@@ -57,6 +66,14 @@ def load_manifest(data):
     return manifest
 
 
+def verify_permissions(manifest):
+    require(set(manifest.get("permissions", [])) <= APPROVED_PERMISSIONS
+            and set(manifest.get("host_permissions", [])) <= APPROVED_HOSTS
+            and not {"optional_permissions", "optional_host_permissions", "content_scripts",
+                     "externally_connectable", "update_url"} & manifest.keys(),
+            "New permission or access: enter its reason in the store dashboard first")
+
+
 def verify_notices(data):
     require(data and digest(data) == LICENSE_SHA256,
             "LICENSE.txt missing, empty or inconsistent with the reviewed notices")
@@ -72,45 +89,40 @@ def verify_zip(path, expected, manifest):
         require(sum(f.file_size for f in archive.infolist()) <= MAX_BYTES, "Oversized ZIP contents")
         for entry in archive.infolist():
             name = entry.filename
-            require(name not in names and re.fullmatch(
-                r"(?:LICENSE\.txt|manifest\.json|background\.js|tab-capture\.(?:js|html)|"
-                r"icons/(?:icon-[a-z]+-[0-9]+\.png|GENERATED-FROM-APP-ICON\.txt)|"
-                r"src/(?:welcome\.html|prism(?:-bash)?\.min\.js)|assets/[\w.-]+\.(?:js|css))", name
-            ) and stat.S_ISREG(entry.external_attr >> 16), "Unexpected ZIP entry")
+            require(name not in names and name in FILES
+                    and stat.S_ISREG(entry.external_attr >> 16), "Unexpected ZIP entry")
             names.add(name)
-        require({"manifest.json", "background.js", "src/welcome.html", "src/prism.min.js",
-                 "src/prism-bash.min.js", "tab-capture.js", "tab-capture.html"} <= names
-                and archive.testzip() is None, "Incomplete or corrupt ZIP")
         require("LICENSE.txt" in names, "Missing root LICENSE.txt")
+        require(names == FILES and archive.testzip() is None, "Incomplete or corrupt ZIP")
         verify_notices(archive.read("LICENSE.txt"))
         require(load_manifest(archive.read("manifest.json")) == manifest, "Embedded manifest mismatch")
+        verify_permissions(manifest)
     return data
 
 
-def release_gate(env, event, manifest, read):
-    sha = env["GITHUB_SHA"]
-    tag = "extension@" + manifest["version"]
-    ref = "refs/tags/" + tag
+def push_gate(env, event, manifest, read, manifest_at):
+    """True only for a push that raises the version on the protected upstream main."""
+    sha, before = env["GITHUB_SHA"], event["before"]
     require(env["GITHUB_REPOSITORY"] == REPO and event["repository"]["full_name"] == REPO
-            and event["repository"]["fork"] is False and env["GITHUB_EVENT_NAME"] == "release"
-            and event["action"] == "published" and env["GITHUB_REF"] == ref
-            and env["GITHUB_REF_PROTECTED"] == "true" and env["GITHUB_RUN_ATTEMPT"] == "1"
-            and env["GITHUB_WORKFLOW_REF"] == f"{REPO}/{WORKFLOW}@{ref}"
-            and env["GITHUB_WORKFLOW_SHA"] == sha and re.fullmatch("[0-9a-f]{40}", sha),
-            "Expected first published release on the protected upstream manifest tag")
-    release = event["release"]
-    require(type(release["id"]) is int and release["id"] > 0, "Invalid release ID")
-    for current in (release, read(f"releases/{release['id']}")):
-        require(current["id"] == release["id"] and current["tag_name"] == tag
-                and current["draft"] is False and current["prerelease"] is False
-                and current["published_at"] and current["target_commitish"] in ("main", sha),
-                "Release must still be stable, published and target main or its exact SHA")
-    obj = read("git/ref/tags/" + tag)["object"]
-    if obj["type"] == "tag":
-        require(re.fullmatch("[0-9a-f]{40}", obj["sha"]), "Invalid tag object")
-        obj = read("git/tags/" + obj["sha"])["object"]
-    require(obj["type"] == "commit" and obj["sha"] == sha
-            and read("git/ref/heads/main")["object"]["sha"] == sha, "Tag or main moved")
+            and event["repository"]["fork"] is False and env["GITHUB_EVENT_NAME"] == "push"
+            and env["GITHUB_REF"] == event["ref"] == MAIN and env["GITHUB_REF_PROTECTED"] == "true"
+            and event["created"] is False and event["deleted"] is False and event["forced"] is False
+            and env["GITHUB_WORKFLOW_REF"] == f"{REPO}/{WORKFLOW}@{MAIN}"
+            and env["GITHUB_WORKFLOW_SHA"] == event["after"] == sha
+            and re.fullmatch("[0-9a-f]{40}", sha) and re.fullmatch("[0-9a-f]{40}", before),
+            "Expected an ordinary push to the protected upstream main")
+    if version(manifest["version"]) <= version(manifest_at(before)["version"]):
+        print("The extension version did not rise. Nothing to submit.", flush=True)
+        return False
+    tip = read("git/ref/heads/main")["object"]["sha"]
+    require(re.fullmatch("[0-9a-f]{40}", tip), "Invalid main revision")
+    if tip != sha:
+        # Later commits may follow, but this exact version must still be the one on main.
+        require(read(f"compare/{sha}...{tip}")["status"] == "ahead", "Main no longer contains this push")
+        if manifest_at(tip)["version"] != manifest["version"]:
+            print("Main already has another version. Its own run takes over.", flush=True)
+            return False
+    return True
 
 
 def request(url, token, body=None):
@@ -184,9 +196,18 @@ def stage(send, sleep, name, data, new):
                 "Unexpected store publisher or item")
         return result
 
-    def inspect():
+    def fetch():
         state = call(status)
         require(not state.get("takenDown") and not state.get("warned"), "Check store policy status")
+        return state
+
+    def has(revision, states):
+        channels = (revision or {}).get("distributionChannels")
+        return bool(channels) and revision.get("state") in states and all(
+            c.get("crxVersion") == new for c in channels)
+
+    def inspect(state=None):
+        state = state or fetch()
         live = state.get("publishedItemRevisionStatus", {})
         channels = live.get("distributionChannels")
         require(live.get("state") == "PUBLISHED" and channels
@@ -195,7 +216,12 @@ def stage(send, sleep, name, data, new):
         return state, live
 
     print("Checking existing store revisions", flush=True)
-    before, baseline = inspect()
+    first = fetch()
+    if (has(first.get("publishedItemRevisionStatus"), ("PUBLISHED",))
+            or has(first.get("submittedItemRevisionStatus"), ("PENDING_REVIEW", "STAGED"))):
+        print("The store already has this version. Nothing to submit.", flush=True)
+        return
+    before, baseline = inspect(first)
     require("submittedItemRevisionStatus" not in before, "Existing submission; inspect dashboard")
     require(before.get("lastAsyncUploadState") in (None, "NOT_FOUND"),
             "Recent upload; resolve or wait for async history to clear")
@@ -239,12 +265,13 @@ def stage(send, sleep, name, data, new):
             channels = revision.get("distributionChannels")
             require(channels and all(c.get("crxVersion") == new for c in channels),
                     "Submitted version missing or stale")
-            if revision.get("state") == "STAGED":
-                print("Verified new version STAGED. Manual promotion only.")
-                return
-            require(revision.get("state") == "PENDING_REVIEW", "Review rejected or unexpected state")
+            require(revision.get("state") in ("PENDING_REVIEW", "STAGED"),
+                    "Review rejected or unexpected state")
+            # A review can take days. Google holds the version after approval.
+            print("Submitted for staged review. Publish it in the dashboard after approval.", flush=True)
+            return
         sleep(10)
-    raise Stop("Review not confirmed STAGED before timeout; check dashboard, do not resubmit")
+    raise Stop("Submission not confirmed before timeout; check dashboard")
 
 
 def github(path, raw=False):
@@ -260,14 +287,24 @@ def main():
     event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_bytes())
     sha = env["GITHUB_SHA"]
     require(re.fullmatch("[0-9a-f]{40}", sha), "Invalid revision")
-    manifest = load_manifest(github("contents/extension/manifest.json?ref=" + sha, raw=True))
-    release_gate(env, event, manifest, github)
+
+    def manifest_at(revision):
+        return load_manifest(github("contents/extension/manifest.json?ref=" + revision, raw=True))
+
+    manifest = manifest_at(sha)
+    submit = push_gate(env, event, manifest, github, manifest_at)
     if sys.argv[1:] == ["check"]:
         require(subprocess.check_output(["git", "rev-parse", "HEAD"]).decode().strip() == sha
                 and load_manifest(Path("extension/manifest.json").read_bytes()) == manifest,
                 "Checkout mismatch")
+        if submit:
+            verify_permissions(manifest)
+        with open(env["GITHUB_OUTPUT"], "a") as output:
+            print(f"submit={str(submit).lower()}", file=output)
         return
     require(sys.argv[1:] == ["stage"], "Invalid mode")
+    if not submit:
+        return
     artifact, = Path("handoff").iterdir()
     data = verify_zip(artifact, env["EXPECTED_SHA256"], manifest)
     name = target(env)

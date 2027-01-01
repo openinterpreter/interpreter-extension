@@ -7,27 +7,18 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from stage import digest, load_manifest, require, verify_notices, verify_zip
 
-NOTICES = (
-    ("Interpreter Chrome Extension — repository LICENSE", "LICENSE"),
-    ("Interpreter Chrome Extension — repository NOTICE", "NOTICE"),
-    ("Zustand 5.0.8 — bundled in background.js", "extension/node_modules/zustand/LICENSE"),
-    ("PrismJS 1.29.0 — src/prism.min.js and src/prism-bash.min.js",
-     "extension/vendor/prism-1.29.0/LICENSE"),
-)
+NOTICES = ("LICENSE", "NOTICE")
 
 
 def assemble_notices(root):
-    installed = json.loads((root / "extension/node_modules/zustand/package.json").read_bytes())
-    require((installed.get("name"), installed.get("version")) == ("zustand", "5.0.8"),
-            "Review the bundled Zustand version and notices")
-    sections = []
-    for title, relative in NOTICES:
+    parts = []
+    for relative in NOTICES:
         path = root / relative
         require(path.is_file() and not path.is_symlink(), f"Missing notice source: {relative}")
         data = path.read_bytes()
         require(data.strip(), f"Empty notice source: {relative}")
-        sections.append(f"=== {title} ===\n\n".encode() + data)
-    combined = b"\n\n".join(sections)
+        parts.append(data)
+    combined = b"\n".join(parts)
     verify_notices(combined)
     return combined
 
@@ -40,12 +31,6 @@ def package():
     manifest = load_manifest(Path("extension/manifest.json").read_bytes())
     require(not source.is_symlink() and source.is_dir(), "Missing production build")
     notices = assemble_notices(Path("."))
-    for name in ("prism.min.js", "prism-bash.min.js"):
-        staged = source / "src" / name
-        vendored = Path("extension/vendor/prism-1.29.0") / name
-        require(staged.is_file() and not staged.is_symlink() and vendored.is_file()
-                and not vendored.is_symlink() and staged.read_bytes() == vendored.read_bytes(),
-                "Staged PrismJS file does not match the licensed distribution")
     require(not (source / "LICENSE.txt").exists(), "Conflicting build notice")
     with ZipFile(target, "x", ZIP_DEFLATED) as archive:
         entry = ZipInfo("LICENSE.txt")

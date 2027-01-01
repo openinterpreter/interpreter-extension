@@ -12,6 +12,8 @@ const SOURCE = fileURLToPath(new URL('../vendor/prism-1.29.0/', import.meta.url)
 const files = ['prism.min.js', 'prism-bash.min.js']
 
 function main() {
+  // The store extension has its own welcome page without code samples.
+  if (process.env.PRODUCTION) return
   fs.mkdirSync(DEST, { recursive: true })
   for (const file of files) {
     fs.copyFileSync(path.join(SOURCE, file), path.join(DEST, file))

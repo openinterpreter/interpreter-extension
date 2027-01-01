@@ -23,6 +23,9 @@ if (process.env.TESTING) {
 
 // Allow tests to build per-port extension outputs to avoid parallel run conflicts.
 const outDir = process.env.PLAYWRITER_EXTENSION_DIST || 'dist'
+// PRODUCTION builds the Chrome Web Store extension (controlWorker.ts, manifest.json).
+// Every other build is the relay extension used for development and CI.
+const store = Boolean(process.env.PRODUCTION)
 const copySource = (relativePath: string) => normalizePath(resolve(__dirname, relativePath))
 
 export default defineConfig({
@@ -31,7 +34,7 @@ export default defineConfig({
       targets: [
         {
           // vite-plugin-static-copy expects POSIX-style glob paths on Windows.
-          src: copySource('icons/icon-*.png'),
+          src: copySource(store ? 'icons/icon-gray-*.png' : 'icons/icon-*.png'),
           dest: 'icons',
         },
         {
@@ -40,8 +43,9 @@ export default defineConfig({
         },
 
         {
-          src: copySource('manifest.json'),
+          src: copySource(store ? 'manifest.json' : 'manifest.relay.json'),
           dest: '.',
+          rename: 'manifest.json',
           transform: (content) => {
             const manifest = JSON.parse(content)
 
@@ -62,7 +66,9 @@ export default defineConfig({
             return JSON.stringify(manifest, null, 2)
           },
         },
-        { src: copySource('src/tab-capture.html'), dest: '.' },
+        store
+          ? { src: copySource('src/store/welcome.html'), dest: 'src' }
+          : { src: copySource('src/tab-capture.html'), dest: '.' },
       ],
     }),
   ],
@@ -72,11 +78,13 @@ export default defineConfig({
     emptyOutDir: true,
     minify: false,
     rollupOptions: {
-      input: {
-        background: resolve(__dirname, 'src/background.ts'),
-        welcome: resolve(__dirname, 'src/welcome.html'),
-        'tab-capture': resolve(__dirname, 'src/tab-capture.ts'),
-      },
+      input: store
+        ? { background: resolve(__dirname, 'src/controlWorker.ts') }
+        : {
+            background: resolve(__dirname, 'src/background.ts'),
+            welcome: resolve(__dirname, 'src/welcome.html'),
+            'tab-capture': resolve(__dirname, 'src/tab-capture.ts'),
+          },
       output: {
         entryFileNames: '[name].js',
         format: 'es',
