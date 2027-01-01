@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Interpreter</title>
+    <style>
+      :root {
+        --bg: #ffffff;
+        --text: #111111;
+        --muted: #666666;
+        --border: rgba(17, 17, 17, 0.12);
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #121212;
+          --text: #f5f5f5;
+          --muted: #a3a3a3;
+          --border: rgba(255, 255, 255, 0.12);
+        }
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        padding: 48px;
+        background: var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      }
+
+      main {
+        width: min(1160px, 100%);
+        display: grid;
+        grid-template-columns: minmax(0, 1.3fr) minmax(360px, 520px);
+        gap: min(7vw, 96px);
+        align-items: center;
+      }
+
+      .label {
+        margin: 0;
+        color: var(--muted);
+        text-align: left;
+        font-size: 0.95rem;
+        line-height: 1.4;
+      }
+
+      h1 {
+        margin: 16px 0 0;
+        max-width: 14ch;
+        font-size: clamp(1.55rem, 2.85vw, 2.25rem);
+        line-height: 1.14;
+        font-weight: 500;
+        letter-spacing: -0.04em;
+      }
+
+      .lead {
+        margin: 18px 0 0;
+        max-width: 39ch;
+        color: var(--muted);
+        font-size: 1rem;
+        line-height: 1.7;
+      }
+
+      .steps {
+        width: 100%;
+      }
+
+      .intro {
+        max-width: 620px;
+      }
+
+      ol {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+        border-top: 1px solid var(--border);
+      }
+
+      li {
+        display: grid;
+        grid-template-columns: 28px minmax(0, 1fr);
+        gap: 16px;
+        padding: 16px 0;
+        border-bottom: 1px solid var(--border);
+        align-items: start;
+      }
+
+      .number {
+        color: var(--muted);
+        font-size: 0.95rem;
+        line-height: 1.6;
+      }
+
+      strong {
+        display: block;
+        font-weight: 500;
+        font-size: 1rem;
+        line-height: 1.4;
+      }
+
+      li p {
+        margin: 4px 0 0;
+        color: var(--muted);
+        font-size: 0.98rem;
+        line-height: 1.55;
+      }
+
+      .note {
+        margin: 16px 0 0;
+        max-width: 32ch;
+        color: var(--muted);
+        font-size: 0.95rem;
+        line-height: 1.6;
+      }
+
+      @media (max-width: 820px) {
+        body {
+          padding: 32px 24px;
+        }
+
+        main {
+          grid-template-columns: 1fr;
+          gap: 32px;
+          align-items: start;
+        }
+
+        .label,
+        h1,
+        .lead,
+        .note {
+          text-align: center;
+        }
+
+        h1 {
+          margin: 12px auto 0;
+        }
+
+        .lead,
+        .note {
+          margin-left: auto;
+          margin-right: auto;
+        }
+
+        .intro {
+          max-width: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <section class="intro">
+        <p class="label">Interpreter</p>
+        <h1>Control Chrome from Interpreter.</h1>
+        <p class="lead">
+          If you allow Control Chrome in Interpreter, it can read visible page text, open pages, scroll, click, select and edit eligible plain text fields in all eligible normal tabs
+          of this connected profile, including new tabs. Private windows and protected pages are excluded.
+        </p>
+      </section>
+      <section class="steps" aria-label="Setup">
+        <ol>
+          <li>
+            <span class="number">1</span>
+            <div>
+              <strong>Open Interpreter</strong>
+              <p>This Chrome profile connects automatically when the app is available.</p>
+            </div>
+          </li>
+          <li>
+            <span class="number">2</span>
+            <div>
+              <strong>Review the request above the composer</strong>
+              <p>Choose whether to allow Control Chrome. Connecting alone does not give access to your tabs.</p>
+            </div>
+          </li>
+          <li>
+            <span class="number">3</span>
+            <div>
+              <strong>Disconnect when you want</strong>
+              <p>Click the connected extension to disconnect this profile. Click again to reconnect. You can revoke access in Interpreter.</p>
+            </div>
+          </li>
+        </ol>
+        <p class="note">If you do not see the button, pin it from Chrome's extensions menu.</p>
+      </section>
+    </main>
+  </body>
+</html>

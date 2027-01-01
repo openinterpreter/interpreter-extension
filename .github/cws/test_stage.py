@@ -44,8 +44,8 @@ def sequence(data=b"synthetic", new=NEW, progress="IN_PROGRESS"):
         (STATUS, None, dict(before, lastAsyncUploadState="IN_PROGRESS")),
         (STATUS, None, done),
         (PUBLISH, BODY, dict(IDENTITY, state="PENDING_REVIEW")),
+        (STATUS, None, done),
         (STATUS, None, dict(done, submittedItemRevisionStatus=revision("PENDING_REVIEW", new))),
-        (STATUS, None, dict(done, submittedItemRevisionStatus=revision("STAGED", new))),
     ]
 
 
@@ -103,12 +103,18 @@ class Store(unittest.TestCase):
     def test_preexisting_review_and_stage(self):
         for state in ("STAGED", "PENDING_REVIEW", "REJECTED"):
             for v in (OLD, NEW):
-                self.fail_at(0, status(state, v), "Existing")
+                if v == OLD or state == "REJECTED":
+                    self.fail_at(0, status(state, v), "Existing")
                 self.fail_at(3, status(state, v), "changed")
+
+    def test_same_version_already_in_store_is_done(self):
+        for done in (status("STAGED"), status("PENDING_REVIEW"), status(live=NEW)):
+            self.run_script([(STATUS, None, done)])
 
     def test_previous_public_is_never_confirmation(self):
         for v in (NEW, "2.1", "3"):
-            self.fail_at(0, status(live=v), "strictly older")
+            if v != NEW:
+                self.fail_at(0, status(live=v), "strictly older")
             self.fail_at(5, status(live=v), "strictly older")
         self.fail_at(0, status(lastAsyncUploadState="SUCCEEDED"), "Recent upload")
         self.fail_at(0, status(warned=True), "policy")
@@ -148,8 +154,7 @@ class Store(unittest.TestCase):
     def test_timeout_no_retry(self):
         steps = sequence()
         self.run_script(steps[:2] + [steps[2]] * s.POLLS, "Upload timed out")
-        for poll in (steps[0], steps[5]):
-            self.run_script(steps[:5] + [poll] * s.POLLS, "timeout")
+        self.run_script(steps[:5] + [steps[0]] * s.POLLS, "timeout")
         for index in (0, 1, 4, 5):
             self.fail_at(index, s.Stop("HTTP 503"), "503")
 
@@ -199,54 +204,30 @@ class Notices(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.sources = {}
-        for i, (heading, relative) in enumerate(pack.NOTICES):
-            path = self.root / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            self.sources[path] = f"fixture {i}\r\nsecond line {i}\n".encode()
-            path.write_bytes(self.sources[path])
-        self.metadata = self.root / "extension/node_modules/zustand/package.json"
-        self.metadata.write_text('{"name":"zustand","version":"5.0.8"}')
-        self.expected = b"\n\n".join(
-            f"=== {heading} ===\n\n".encode() + self.sources[self.root / relative]
-            for heading, relative in pack.NOTICES
-        )
+        self.sources = {self.root / name: f"fixture {name}\r\nsecond line\n".encode() for name in pack.NOTICES}
+        for path, data in self.sources.items():
+            path.write_bytes(data)
+        self.expected = b"\n".join(self.sources.values())
         pin = patch.object(s, "LICENSE_SHA256", s.digest(self.expected))
         pin.start()
         self.addCleanup(pin.stop)
 
-    def test_complete_sources_preserved(self):
-        self.assertEqual(len(self.sources), 4)
-        self.assertEqual(pack.assemble_notices(self.root), self.expected)
-        self.metadata.write_text('{"name":"zustand","version":"5.0.9"}')
-        with self.assertRaisesRegex(s.Stop, "Zustand"):
-            pack.assemble_notices(self.root)
-
     def test_single_package_and_offline_dry_run(self):
-        manifest = b'{"manifest_version":3,"version":"2.1.0"}'
+        manifest = b'{"manifest_version":3,"version":"2.1.0","permissions":["tabs"]}'
+        (self.root / "extension").mkdir()
         (self.root / "extension/manifest.json").write_bytes(manifest)
-        dist = self.root / "extension/dist-release"
-        for name in ("background.js", "src/welcome.html", "src/prism.min.js",
-                     "src/prism-bash.min.js", "tab-capture.js", "tab-capture.html", "manifest.json"):
-            path = dist / name
+        for name in s.FILES - {"LICENSE.txt"}:
+            path = self.root / "extension/dist-release" / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(manifest if name == "manifest.json" else b"fixture")
-        vendor = self.root / "extension/vendor/prism-1.29.0"
-        for name in ("prism.min.js", "prism-bash.min.js"):
-            (vendor / name).write_bytes(b"fixture")
         with contextlib.chdir(self.root), contextlib.redirect_stdout(io.StringIO()), \
              patch.dict(pack.os.environ, {"GITHUB_OUTPUT": "record"}, clear=True), \
              patch("socket.socket", side_effect=AssertionError("Network forbidden")):
-            (vendor / "prism.min.js").write_bytes(b"other")
-            with self.assertRaisesRegex(s.Stop, "PrismJS"):
-                pack.package()
-            self.assertFalse(Path("extension.zip").exists())
-            (vendor / "prism.min.js").write_bytes(b"fixture")
             pack.package()
             data = Path("extension.zip").read_bytes()
             self.assertEqual(Path("record").read_text(), f"sha256={s.digest(data)}\n")
             with ZipFile(io.BytesIO(data)) as archive:
-                self.assertEqual(archive.namelist().count("LICENSE.txt"), 1)
+                self.assertEqual(sorted(archive.namelist()), sorted(s.FILES))
                 self.assertEqual(archive.read("LICENSE.txt"), self.expected)
                 self.assertEqual(archive.read("manifest.json"), manifest)
             with self.assertRaises(FileExistsError):
@@ -265,22 +246,19 @@ class Notices(unittest.TestCase):
                         pack.assemble_notices(self.root)
                     path.write_bytes(original)
 
-    def check_archive(self, notices):
-        # Recalculate the OUTER digest to isolate the independent notice gate.
-        archive = self.root / "fixture.zip"
-        with ZipFile(archive, "w") as z:
-            for name in ("background.js", "src/welcome.html", "src/prism.min.js",
-                         "src/prism-bash.min.js", "tab-capture.js", "tab-capture.html",
-                         "manifest.json", "LICENSE.txt"):
+    def check_archive(self, notices, drop=(), extra=(), **change):
+        # Recalculate the OUTER digest to isolate the independent gates.
+        manifest = {"manifest_version": 3, "version": NEW, "permissions": ["tabs"]} | change
+        path = self.root / "fixture.zip"
+        with ZipFile(path, "w") as z:
+            for name in [*sorted(s.FILES - set(drop)), *extra]:
                 if name == "LICENSE.txt" and notices is None:
                     continue
-                path = self.root / "fixture"
-                path.write_bytes(notices if name == "LICENSE.txt" else
-                                 b'{"manifest_version":3,"version":"2.1.0"}')
-                z.write(path, name)
-        data = archive.read_bytes()
-        self.assertEqual(s.verify_zip(archive, s.digest(data),
-                                     {"manifest_version": 3, "version": NEW}), data)
+                source = self.root / "fixture"
+                source.write_bytes(notices if name == "LICENSE.txt" else s.json.dumps(manifest).encode())
+                z.write(source, name)
+        data = path.read_bytes()
+        self.assertEqual(s.verify_zip(path, s.digest(data), manifest), data)
 
     def test_publisher_missing_empty_corrupt_partial_notices(self):
         self.check_archive(self.expected)
@@ -289,59 +267,82 @@ class Notices(unittest.TestCase):
             with self.subTest(size=len(bad or b"")), self.assertRaisesRegex(s.Stop, "LICENSE"):
                 self.check_archive(bad)
 
+    def test_exact_files_and_permissions(self):
+        for name in s.FILES - {"LICENSE.txt"}:
+            with self.assertRaisesRegex(s.Stop, "Incomplete"):
+                self.check_archive(self.expected, drop=[name])
+        for name in ("tab-capture.js", "src/prism.min.js", "assets/extra.js", "icons/icon-red-16.png"):
+            with self.assertRaisesRegex(s.Stop, "Unexpected ZIP"):
+                self.check_archive(self.expected, extra=[name])
+        for change in (dict(permissions=["tabs", "debugger"]), dict(host_permissions=["*://*/*"]),
+                       dict(optional_permissions=["history"]), dict(content_scripts=[])):
+            with self.assertRaisesRegex(s.Stop, "permission"):
+                self.check_archive(self.expected, **change)
+
 
 class Gate(unittest.TestCase):
+    sha, before, tip = "a" * 40, "b" * 40, "c" * 40
+
     def setUp(self):
-        sha = "a" * 40
-        tag = "extension@" + NEW
-        ref = "refs/tags/" + tag
-        self.env = dict(GITHUB_REPOSITORY=s.REPO, GITHUB_SHA=sha, GITHUB_REF=ref,
-                        GITHUB_EVENT_NAME="release", GITHUB_RUN_ATTEMPT="1", GITHUB_REF_PROTECTED="true",
-                        GITHUB_WORKFLOW_SHA=sha, GITHUB_WORKFLOW_REF=f"{s.REPO}/{s.WORKFLOW}@{ref}")
-        release = dict(tag_name=tag, draft=False, prerelease=False, id=1,
-                       target_commitish="main", published_at="2026-01-01T00:00:00Z")
-        self.event = dict(repository=dict(full_name=s.REPO, fork=False), action="published", release=release)
-        self.live = {"releases/1": release.copy(), "git/ref/tags/" + tag: {"object": dict(type="commit", sha=sha)},
-                     "git/ref/heads/main": {"object": dict(type="commit", sha=sha)}}
+        output = contextlib.redirect_stdout(io.StringIO())
+        output.__enter__()
+        self.addCleanup(output.__exit__, None, None, None)
+        self.env = dict(GITHUB_REPOSITORY=s.REPO, GITHUB_SHA=self.sha, GITHUB_REF=s.MAIN,
+                        GITHUB_EVENT_NAME="push", GITHUB_REF_PROTECTED="true", GITHUB_WORKFLOW_SHA=self.sha,
+                        GITHUB_WORKFLOW_REF=f"{s.REPO}/{s.WORKFLOW}@{s.MAIN}")
+        self.event = dict(repository=dict(full_name=s.REPO, fork=False), ref=s.MAIN, before=self.before,
+                          after=self.sha, created=False, deleted=False, forced=False)
+        self.live = {"git/ref/heads/main": {"object": {"sha": self.sha}}}
+        self.versions = {self.before: OLD, self.tip: NEW}
 
     def check(self, env=None, event=None, version=NEW):
-        s.release_gate(env or self.env, event or self.event, {"version": version}, self.live.__getitem__)
+        return s.push_gate(env or self.env, event or self.event, {"version": version}, self.live.__getitem__,
+                           lambda revision: {"version": self.versions[revision]})
 
-    def test_release(self):
-        self.check()
-        self.live["git/tags/" + "b" * 40] = self.live["git/ref/tags/extension@" + NEW]
-        self.live["git/ref/tags/extension@" + NEW] = {"object": dict(type="tag", sha="b" * 40)}
-        self.check()
+    def test_only_a_higher_version_is_submitted(self):
+        self.assertTrue(self.check())
+        for version in (OLD, "0.9"):
+            self.assertFalse(self.check(version=version))
 
-    def test_forks_pr_manual_ref_replay(self):
+    def test_forks_pr_manual_tags_and_rewrites(self):
         for key, value in [("REPOSITORY", "fork/repo"), ("EVENT_NAME", "pull_request"),
-                           ("EVENT_NAME", "workflow_dispatch"), ("REF", "refs/heads/main"),
-                           ("REF_PROTECTED", "false"), ("RUN_ATTEMPT", "2"), ("WORKFLOW_SHA", "b" * 40)]:
-            with self.assertRaises(s.Stop):
+                           ("EVENT_NAME", "pull_request_target"), ("EVENT_NAME", "workflow_dispatch"),
+                           ("EVENT_NAME", "release"), ("REF", "refs/heads/other"),
+                           ("REF", "refs/tags/extension@" + NEW), ("REF_PROTECTED", "false"),
+                           ("SHA", "d" * 40), ("WORKFLOW_SHA", "d" * 40),
+                           ("WORKFLOW_REF", f"{s.REPO}/{s.WORKFLOW}@refs/heads/other")]:
+            with self.subTest(key=key, value=value), self.assertRaises(s.Stop):
                 self.check(env=self.env | {"GITHUB_" + key: value})
-        with self.assertRaises(s.Stop):
-            self.check(event=self.event | {"repository": dict(full_name=s.REPO, fork=True)})
+        for change in (dict(repository=dict(full_name=s.REPO, fork=True)), dict(ref="refs/heads/other"),
+                       dict(created=True), dict(deleted=True), dict(forced=True), dict(after="d" * 40),
+                       dict(before="nonsense")):
+            with self.subTest(change=change), self.assertRaises(s.Stop):
+                self.check(event=self.event | change)
 
-    def test_wrong_manifest_or_tag(self):
-        with self.assertRaises(s.Stop):
-            self.check(version=OLD)
-        for tag in ("v" + NEW, "extension@" + NEW + "-beta", "extension@$(false)", "extension@" + OLD):
-            with self.assertRaises(s.Stop):
-                self.check(event=self.event | {"release": self.event["release"] | {"tag_name": tag}})
-
-    def test_moved_main_tag_and_withdrawn_release(self):
-        for key in self.live:
-            original = self.live[key]
-            self.live[key] = dict(original, draft=True, object=dict(type="commit", sha="b" * 40))
+    def test_main_moved_on(self):
+        self.live["git/ref/heads/main"] = {"object": {"sha": self.tip}}
+        compare = f"compare/{self.sha}...{self.tip}"
+        self.live[compare] = {"status": "ahead"}
+        self.assertTrue(self.check())
+        self.versions[self.tip] = "2.2.0"
+        self.assertFalse(self.check())
+        for state in ("behind", "diverged"):
+            self.live[compare] = {"status": state}
             with self.assertRaises(s.Stop):
                 self.check()
-            self.live[key] = original
 
-    def test_workflow_pin(self):
+    def test_repository_manifest_and_notices(self):
+        manifest = s.load_manifest(Path("extension/manifest.json").read_bytes())
+        s.verify_permissions(manifest)
+        self.assertEqual(s.digest(pack.assemble_notices(Path("."))), s.LICENSE_SHA256)
+
+    def test_workflow_pin_and_triggers(self):
         workflow = Path(s.WORKFLOW).read_text()
         self.assertIn(s.digest(Path(s.__file__).read_bytes()) + "  $RUNNER_TEMP/stage.py", workflow)
         self.assertEqual(workflow.count("id-token: write"), 1)
         self.assertNotIn("checkout@", workflow.split("  publisher:")[1])
+        self.assertNotIn("pull_request", workflow)
+        self.assertNotIn("secrets.", workflow)
 
 
 if __name__ == "__main__":

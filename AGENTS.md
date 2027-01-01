@@ -81,7 +81,9 @@ then click the reload button on the extension card in Chrome. the extension has 
 
 ## extension version
 
-after EVERY change made inside extension/ folder you MUST bump the manifest.json version and update the CHANGELOG.md file. then create a git tag with extension@version after committing.
+the store extension is `extension/src/controlWorker.ts` with `extension/manifest.json`. the relay extension for development and tests is `extension/src/background.ts` with `extension/manifest.relay.json`.
+
+bump `extension/manifest.json` and update CHANGELOG.md when the store extension changes. a push to main with a higher version in that file builds it and submits it to the Chrome Web Store for staged review by itself. no tag or release is needed. see .github/cws/README.md.
 
 ### testing
 
