@@ -5,8 +5,9 @@ and MCP server use that relay to drive the browser.
 
 ## Where things live
 
-- `extension/manifest.json` declares browser access. `extension/src/background.ts`
-  handles Chrome events and the connection to the relay.
+- The Chrome Web Store build uses `extension/manifest.json` and
+  `extension/src/controlWorker.ts`. Local development uses
+  `extension/manifest.relay.json` and `extension/src/background.ts` for the relay.
 - `playwriter/src/` holds the CLI, MCP server, CDP relay and shared protocol.
   Keep the wire format compatible with installed extensions. The store
   and the local client update independently.
@@ -23,7 +24,6 @@ Use Node 22, pnpm 10 and Bun. From the root, `pnpm bootstrap` initializes
 the Playwright submodule, installs the workspace and builds the runtime.
 `pnpm build` builds Playwriter and the unpacked relay extension in
 `extension/dist/`. Load that folder in Chrome for development.
-The store build uses a different worker and manifest.
 
 For relay or access changes, run the relevant Vitest file, for example
 `pnpm --filter playwriter test:ci src/browser-access-policy.test.ts`.
