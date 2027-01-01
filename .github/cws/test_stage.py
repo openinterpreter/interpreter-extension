@@ -1,6 +1,7 @@
 """Synthetic v2 fixtures. No server, network, runner credentials or token exchange."""
 import contextlib
 import io
+import json
 import unittest
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
@@ -169,6 +170,25 @@ class Store(unittest.TestCase):
                 self.assertNotIn("never-log", str(failure.exception))
             self.assertEqual(connection.return_value.request.call_count, 5)
 
+    def test_store_reason_without_credentials(self):
+        reason = {"error": {"code": 400, "status": "FAILED_PRECONDITION", "message": "Privacy tab\n::error:: synthetic",
+                            "details": [{"reason": "MISSING_JUSTIFICATION"},
+                                        {"fieldViolations": [{"description": "Bearer abc.def"}]}]}}
+        with patch.object(s.http.client, "HTTPSConnection") as connection:
+            response = connection.return_value.getresponse.return_value
+            response.status = 400
+            response.read.return_value = json.dumps(reason).encode()
+            with self.assertRaises(s.Stop) as failure:
+                s.request(PUBLISH, "synthetic", BODY)
+            text = str(failure.exception)
+            for part in ("HTTP 400", "FAILED_PRECONDITION", "Privacy tab", "MISSING_JUSTIFICATION"):
+                self.assertIn(part, text)
+            for part in ("synthetic", "abc.def", "\n", "::"):
+                self.assertNotIn(part, text)
+            with self.assertRaises(s.Stop) as failure:
+                s.request("https://sts.googleapis.com/v1/token", None, {})
+            self.assertNotIn("Privacy", str(failure.exception))
+
     def test_impersonation_contract(self):
         provider = "projects/123/locations/global/workloadIdentityPools/test/providers/github"
         account = "test@example.iam.gserviceaccount.com"
@@ -275,6 +295,7 @@ class Notices(unittest.TestCase):
             with self.assertRaisesRegex(s.Stop, "Unexpected ZIP"):
                 self.check_archive(self.expected, extra=[name])
         for change in (dict(permissions=["tabs", "debugger"]), dict(host_permissions=["*://*/*"]),
+                       dict(permissions=["tabs", "nativeMessaging"]),
                        dict(optional_permissions=["history"]), dict(content_scripts=[])):
             with self.assertRaisesRegex(s.Stop, "permission"):
                 self.check_archive(self.expected, **change)

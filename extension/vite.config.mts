@@ -79,7 +79,10 @@ export default defineConfig({
     minify: false,
     rollupOptions: {
       input: store
-        ? { background: resolve(__dirname, 'src/controlWorker.ts') }
+        ? {
+            background: resolve(__dirname, 'src/controlWorker.ts'),
+            welcome: resolve(__dirname, 'src/store/welcome.ts'),
+          }
         : {
             background: resolve(__dirname, 'src/background.ts'),
             welcome: resolve(__dirname, 'src/welcome.html'),

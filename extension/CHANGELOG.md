@@ -1,13 +1,12 @@
 # Changelog
 
-## 0.0.108
+## 0.0.109 (January 1, 2027)
 
-### Changes
+Interpreter now sees the full visible text of a page, including times, prices, links, email addresses and numbers. It still never reads password fields. After the update, a page with one button helps you connect Chrome to the Interpreter app.
 
-- **Chrome control through native messaging**: The store extension is now `controlWorker.ts`. It connects to the Interpreter desktop app 0.2.285 or newer through Chrome's native messaging and no longer uses the local relay. It lists tabs, reads visible page text, opens, switches and closes tabs, clicks, scrolls, selects and fills plain text fields, after approval in the app.
-- **Fewer permissions**: `debugger`, `offscreen`, `tabCapture`, `windows` and `activeTab` are gone. New: `nativeMessaging` and `alarms`.
-- **Name**: The extension is now called Interpreter.
-- **Two builds**: `PRODUCTION` builds the store extension from `manifest.json`. All other builds are the relay extension for development and CI, from `manifest.relay.json`.
+## 0.0.108 (December 31, 2026)
+
+Interpreter can now work in your Chrome tabs directly from the desktop app, version 0.2.285 or newer. It asks you first, and the extension needs fewer permissions than before. The extension is now simply called Interpreter.
 
 ## 0.0.104
 
