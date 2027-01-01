@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { chromium } from '@xmorse/playwright-core'
-import { pageOperation } from '../../extension/src/chromeControl'
-import { SENSITIVE_FIELD_SELECTOR } from '../../extension/src/chromeProfile'
+import { pageOperation } from '../../extension/src/chromeControl.ts'
+import { SENSITIVE_FIELD_SELECTOR } from '../../extension/src/chromeProfile.ts'
 import { resolveBrowserExecutablePath } from './browser-config.js'
 
 it('controls a real ordinary form and leaves protected fields untouched', async () => {
@@ -26,20 +26,20 @@ it('controls a real ordinary form and leaves protected fields untouched', async 
     const result = await page.evaluate(async ({ source, sensitive }) => {
       // Real DOM and production isolated operation. The in-memory port supplies
       // only deterministic host decisions. No native messaging or page network.
-      const operation = (0, eval)('(' + source + ')') as typeof pageOperation
-      const phases: Record<string, string> = {
+      const operation = (0, eval)('(' + source + ')')
+      const phases = {
         confirm: 'check', ready: 'dispatch', take: 'apply',
         'commit-ready': 'commit-offer', 'final-ready': 'commit',
       }
-      const host = window as unknown as { chrome?: object }
+      const host = window
       Object.defineProperty(host.chrome ?? (host.chrome = {}), 'runtime', { configurable: true, value: {
           id: 'form-test', onMessage: { addListener() {}, removeListener() {} },
           connect() {
-            let respond: (phase: string) => void
+            let respond
             return {
               onDisconnect: { addListener() {} },
-              onMessage: { addListener(fn: typeof respond) { respond = fn; queueMicrotask(() => respond('probe')) } },
-              postMessage(phase: unknown) {
+              onMessage: { addListener(fn) { respond = fn; queueMicrotask(() => respond('probe')) } },
+              postMessage(phase) {
                 if (typeof phase === 'string') queueMicrotask(() => respond(phases[phase]))
               },
             }
@@ -51,14 +51,14 @@ it('controls a real ordinary form and leaves protected fields untouched', async 
         return state.elements
       }
       const tab_ref = '00000000-0000-4000-8000-000000000001'
-      const apply = async (name: string, kind: 'click' | 'type' | 'replace', text?: string, retained = true) => {
-        const { ref_id } = (await read(retained)).find(item => item.name === name)!
-        const request = kind === 'click' ? { kind, tab_ref, ref_id } : { kind, tab_ref, ref_id, text: text! }
+      const apply = async (name, kind, text, retained = true) => {
+        const { ref_id } = (await read(retained)).find(item => item.name === name)
+        const request = kind === 'click' ? { kind, tab_ref, ref_id } : { kind, tab_ref, ref_id, text }
         const result = await operation(sensitive, { request, nonce: 'fixture', paired: true, finalCheck: true }, { retain: true })
         return result && 'outcome' in result ? result.outcome : undefined
       }
-      const nodes = Array.from(document.querySelectorAll<HTMLInputElement>('label > input, label > textarea'))
-      const effects = new Map<Element, number>()
+      const nodes = Array.from(document.querySelectorAll('label > input, label > textarea'))
+      const effects = new Map()
       for (const node of nodes) node.addEventListener('input', () => effects.set(node, (effects.get(node) ?? 0) + 1))
       const before = await read()
       const readOnly = await apply('Reminder', 'click', undefined, false)
