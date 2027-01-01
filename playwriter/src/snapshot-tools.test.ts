@@ -1,7 +1,7 @@
 import { createMCPClient } from './mcp-client.js'
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { chromium } from '@xmorse/playwright-core'
-import type { Page } from '@xmorse/playwright-core'
+import type { Browser, Page } from '@xmorse/playwright-core'
 import type { AriaSnapshotNode } from './aria-snapshot.js'
 import path from 'node:path'
 import fs from 'node:fs'
@@ -780,7 +780,7 @@ describe('Snapshot & Screenshot Tests', () => {
           console.log(`[labels] opening ${name}: ${url} (attempt ${attempt}/${attempts})`)
           await page.goto(url, { waitUntil: 'load' })
           console.log(`[labels] loaded ${name}: ${page.url()}`)
-          return { name, url, page }
+          return page
         } catch (error) {
           lastError = error
         }
@@ -791,21 +791,6 @@ describe('Snapshot & Screenshot Tests', () => {
         cause: lastError instanceof Error ? lastError : undefined,
       })
     }
-
-    const pages = await Promise.all(
-      testPages.map((testPage) => {
-        return loadPageWithRetries(testPage)
-      }),
-    )
-
-    for (const { page } of pages) {
-      await page.bringToFront()
-      await serviceWorker.evaluate(async () => {
-        await globalThis.toggleExtensionForActiveTab()
-      })
-    }
-
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
 
     const withTimeout = async <T>(label: string, task: () => Promise<T>, timeoutMs: number): Promise<T> => {
       let timeoutId: NodeJS.Timeout | null = null
@@ -824,14 +809,12 @@ describe('Snapshot & Screenshot Tests', () => {
       }
     }
 
-    const wsUrl = getCdpUrl({ port: TEST_PORT })
-
-    for (const { name, url, page } of pages) {
+    const checkLabels = async (name: string, page: Page, browser: Browser) => {
       console.log(`[labels] start ${name}`)
       const cdpPage = browser
         .contexts()[0]
         .pages()
-        .find((p) => p.url().includes(new URL(url).hostname))
+        .find((p) => p.url() === page.url())
 
       if (!cdpPage) {
         throw new Error(`Could not find CDP page for ${name}`)
@@ -887,12 +870,27 @@ describe('Snapshot & Screenshot Tests', () => {
         10000,
       )
       expect(labelsAfterHide).toBeNull()
-
-      console.log(`[labels] close page ${name}`)
-      await page.close()
     }
 
-    await browser.close()
+    // Finish and disconnect one target before exposing the next. Closing
+    // one tab mid-connection can leave the next page waiting for its context.
+    for (const testPage of testPages) {
+      const page = await loadPageWithRetries(testPage)
+      try {
+        await page.bringToFront()
+        const { isConnected } = await serviceWorker.evaluate(() => globalThis.toggleExtensionForActiveTab())
+        expect(isConnected).toBe(true)
+        const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+        try {
+          await checkLabels(testPage.name, page, browser)
+        } finally {
+          await browser.close()
+        }
+      } finally {
+        await page.close()
+      }
+    }
+
     console.log(`Screenshots saved to: ${assetsDir}`)
   }, 180000)
 

@@ -2119,13 +2119,12 @@ describe('Relay Navigation Tests', () => {
       await page.bringToFront()
 
       // Enable playwriter on this page — this must NOT crash the debugger
-      await withTimeout({
-        promise: serviceWorker.evaluate(async () => {
-          await globalThis.toggleExtensionForActiveTab()
-        }),
+      const { isConnected } = await withTimeout({
+        promise: serviceWorker.evaluate(() => globalThis.toggleExtensionForActiveTab()),
         timeoutMs: 5000,
         errorMessage: 'Timed out toggling extension on page with chrome-extension:// iframe',
       })
+      expect(isConnected).toBe(true)
 
       // Give time for any async errors (Target.attachedToTarget for the iframe) to surface
       await new Promise((r) => {
@@ -2139,20 +2138,26 @@ describe('Relay Navigation Tests', () => {
         errorMessage: 'Timed out connecting over CDP — extension likely crashed',
       })
       const context = browser.contexts()[0]
-      const cdpPage = context.pages().find((p) => p.url().startsWith(server.baseUrl))
-      expect(cdpPage).toBeDefined()
+      const expectedUrl = new URL('/', server.baseUrl).href
+      const findFixturePage = () => context.pages().find((p) => p.url() === expectedUrl)
+      try {
+        // A connected CDP client may still be discovering the page.
+        await expect.poll(() => findFixturePage()?.url(), { timeout: 5000 }).toBe(expectedUrl)
+        const cdpPage = findFixturePage()
+        expect(cdpPage).toBeDefined()
 
-      // Verify we can execute JS on the page (proves the debugger session is alive)
-      const title = await cdpPage!.evaluate(() => document.querySelector('h1')?.textContent)
-      expect(title).toBe('Main page')
+        // Verify we can execute JS on the page (proves the debugger session is alive)
+        const title = await cdpPage!.evaluate(() => document.querySelector('h1')?.textContent)
+        expect(title).toBe('Main page')
 
-      // Verify the chrome-extension:// iframe did NOT get exposed as a frame
-      // (it should be filtered out as a restricted target)
-      const frames = cdpPage!.frames()
-      const extFrame = frames.find((f) => f.url().startsWith('chrome-extension://'))
-      expect(extFrame).toBeUndefined()
-
-      await browser.close()
+        // Verify the chrome-extension:// iframe did NOT get exposed as a frame
+        // (it should be filtered out as a restricted target)
+        const frames = cdpPage!.frames()
+        const extFrame = frames.find((f) => f.url().startsWith('chrome-extension://'))
+        expect(extFrame).toBeUndefined()
+      } finally {
+        await browser.close()
+      }
     } finally {
       // Toggle off to clean up
       await page.bringToFront()
