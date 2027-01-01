@@ -301,6 +301,38 @@ class Notices(unittest.TestCase):
                 self.check_archive(self.expected, **change)
 
 
+class Release(unittest.TestCase):
+    LIVE = {"publishType": "DEFAULT_PUBLISH", "blockOnWarnings": True}
+
+    def run_script(self, steps, error=None):
+        mock = Script(steps)
+        with contextlib.redirect_stdout(io.StringIO()), \
+             self.assertRaisesRegex(s.Stop, error) if error else contextlib.nullcontext():
+            s.release(mock, lambda _: None, NAME, NEW)
+        mock.complete()
+
+    def test_staged_version_goes_public(self):
+        staged = (STATUS, None, status("STAGED"))
+        sent = (PUBLISH, self.LIVE, dict(IDENTITY, state="PUBLISHED"))
+        self.run_script([staged, sent, staged, (STATUS, None, status(live=NEW))])
+        self.run_script([staged, sent] + [staged] * s.POLLS, "timeout")
+
+    def test_already_public_is_done(self):
+        self.run_script([(STATUS, None, status(live=NEW))])
+
+    def test_only_an_approved_exact_version(self):
+        for state in (status(), status("PENDING_REVIEW"), status("REJECTED"), status("STAGED", OLD),
+                      status("STAGED", "2.2.0")):
+            self.run_script([(STATUS, None, state)], "not approved")
+        self.run_script([(STATUS, None, status("STAGED", warned=True))], "policy")
+        self.run_script([(STATUS, None, status("STAGED") | {"itemId": "b" * 32})], "publisher or item")
+
+    def test_a_new_review_is_never_success(self):
+        self.run_script([(STATUS, None, status("STAGED")), (PUBLISH, self.LIVE, dict(IDENTITY)),
+                         (STATUS, None, status("PENDING_REVIEW"))], "Unexpected review")
+        self.run_script([(STATUS, None, status("STAGED")), (PUBLISH, self.LIVE, s.Stop("HTTP 503"))], "503")
+
+
 class Gate(unittest.TestCase):
     sha, before, tip = "a" * 40, "b" * 40, "c" * 40
 
@@ -324,6 +356,30 @@ class Gate(unittest.TestCase):
         self.assertTrue(self.check())
         for version in (OLD, "0.9"):
             self.assertFalse(self.check(version=version))
+
+    def check_release(self, now=NEW, before=None, tip=NEW, env=None, event=None):
+        named = {self.sha: now, self.before: before, self.tip: tip}
+        return s.release_gate(env or self.env, event or self.event, {"version": NEW},
+                              self.live.__getitem__, named.__getitem__)
+
+    def test_only_the_version_on_main_is_published(self):
+        self.assertTrue(self.check_release())
+        self.assertTrue(self.check_release(before=OLD))
+        self.assertFalse(self.check_release(before=NEW))
+        self.assertFalse(self.check_release(now=None))
+        for other in (OLD, "2.2.0"):
+            with self.assertRaisesRegex(s.Stop, "must name"):
+                self.check_release(now=other)
+        for env in (dict(GITHUB_REF="refs/heads/other"), dict(GITHUB_EVENT_NAME="workflow_dispatch"),
+                    dict(GITHUB_REPOSITORY="fork/repo")):
+            with self.assertRaises(s.Stop):
+                self.check_release(env=self.env | env)
+        with self.assertRaises(s.Stop):
+            self.check_release(event=self.event | dict(forced=True))
+        self.live["git/ref/heads/main"] = {"object": {"sha": self.tip}}
+        self.live[f"compare/{self.sha}...{self.tip}"] = {"status": "ahead"}
+        self.assertTrue(self.check_release())
+        self.assertFalse(self.check_release(tip="2.2.0"))
 
     def test_forks_pr_manual_tags_and_rewrites(self):
         for key, value in [("REPOSITORY", "fork/repo"), ("EVENT_NAME", "pull_request"),
@@ -360,7 +416,8 @@ class Gate(unittest.TestCase):
     def test_workflow_pin_and_triggers(self):
         workflow = Path(s.WORKFLOW).read_text()
         self.assertIn(s.digest(Path(s.__file__).read_bytes()) + "  $RUNNER_TEMP/stage.py", workflow)
-        self.assertEqual(workflow.count("id-token: write"), 1)
+        self.assertEqual(workflow.count(s.digest(Path(s.__file__).read_bytes())), 2)
+        self.assertEqual(workflow.count("id-token: write"), 2)
         self.assertNotIn("checkout@", workflow.split("  publisher:")[1])
         self.assertNotIn("pull_request", workflow)
         self.assertNotIn("secrets.", workflow)

@@ -1,12 +1,13 @@
-# Chrome Web Store staged review
+# Chrome Web Store
 
 A push to `main` that raises the version in `extension/manifest.json` builds the
 store extension, tests it once and submits it to the Chrome Web Store for staged
-review. No tag, release or approval click is needed. Google reviews it. After
-approval a person publishes it in the store dashboard.
+review. No tag, release or approval click is needed. Google reviews it and writes
+a mail when it is approved. Then it waits until we publish it.
 
 To publish a new version: raise `version` in `extension/manifest.json`, add a
-line to `extension/CHANGELOG.md`, merge to `main`.
+line to `extension/CHANGELOG.md`, merge to `main`. After Google's approval write
+the same version into `extension/PUBLISH` and merge that. Everyone gets it then.
 
 ## What runs
 
@@ -14,6 +15,10 @@ line to `extension/CHANGELOG.md`, merge to `main`.
   the version with the one before the push. Same or lower version: the job ends
   green and submits nothing. Pull requests, forks, other branches, tags, new or
   force-pushed branches never submit.
+- **Push to main with a changed `extension/PUBLISH`.** The release job publishes the
+  version in that file. It must be the one in `manifest.json`, and the store must
+  hold exactly this version as approved (`STAGED`). Otherwise the job stops. It
+  uploads nothing and starts no review. If the version is public already, it does nothing.
 - **Manual start on main.** Only the build and a rehearsal with made-up store
   answers. No sign-in, no upload. Locally the same is
   `bash .github/cws/build.sh` from a clean repository root with Node 22.24.0,
@@ -27,7 +32,7 @@ line to `extension/CHANGELOG.md`, merge to `main`.
   again. Then add it in `stage.py`. The only optional permission allowed is
   `nativeMessaging`, in `APPROVED_OPTIONAL`.
 - If the store refuses a request, the log shows its reason. Credentials are removed.
-- The publisher job checks out no code. It fetches only `stage.py`, compares it
+- The publisher and release jobs check out no code. The publisher job fetches only `stage.py`, compares it
   with the SHA-256 in the workflow, takes the ZIP of the same run by its ID and
   checks its digest again. After any edit to `stage.py` update that value from
   `sha256sum .github/cws/stage.py`.

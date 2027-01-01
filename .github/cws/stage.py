@@ -1,4 +1,4 @@
-"""Trusted push gate and staged-only Chrome Web Store v2 client. Stdlib only."""
+"""Trusted push gates and Chrome Web Store v2 client: submit, then publish after approval. Stdlib only."""
 import hashlib
 import http.client
 import io
@@ -104,8 +104,8 @@ def verify_zip(path, expected, manifest):
     return data
 
 
-def push_gate(env, event, manifest, read, manifest_at):
-    """True only for a push that raises the version on the protected upstream main."""
+def ordinary_push(env, event):
+    """The two revisions of an ordinary push to the protected upstream main. Anything else stops."""
     sha, before = env["GITHUB_SHA"], event["before"]
     require(env["GITHUB_REPOSITORY"] == REPO and event["repository"]["full_name"] == REPO
             and event["repository"]["fork"] is False and env["GITHUB_EVENT_NAME"] == "push"
@@ -115,17 +115,43 @@ def push_gate(env, event, manifest, read, manifest_at):
             and env["GITHUB_WORKFLOW_SHA"] == event["after"] == sha
             and re.fullmatch("[0-9a-f]{40}", sha) and re.fullmatch("[0-9a-f]{40}", before),
             "Expected an ordinary push to the protected upstream main")
+    return sha, before
+
+
+def main_tip(sha, read):
+    """Later commits may follow, but main must still contain this push."""
+    tip = read("git/ref/heads/main")["object"]["sha"]
+    require(re.fullmatch("[0-9a-f]{40}", tip), "Invalid main revision")
+    require(tip == sha or read(f"compare/{sha}...{tip}")["status"] == "ahead", "Main no longer contains this push")
+    return tip
+
+
+def push_gate(env, event, manifest, read, manifest_at):
+    """True only for a push that raises the version on the protected upstream main."""
+    sha, before = ordinary_push(env, event)
     if version(manifest["version"]) <= version(manifest_at(before)["version"]):
         print("The extension version did not rise. Nothing to submit.", flush=True)
         return False
-    tip = read("git/ref/heads/main")["object"]["sha"]
-    require(re.fullmatch("[0-9a-f]{40}", tip), "Invalid main revision")
-    if tip != sha:
-        # Later commits may follow, but this exact version must still be the one on main.
-        require(read(f"compare/{sha}...{tip}")["status"] == "ahead", "Main no longer contains this push")
-        if manifest_at(tip)["version"] != manifest["version"]:
-            print("Main already has another version. Its own run takes over.", flush=True)
-            return False
+    tip = main_tip(sha, read)
+    if tip != sha and manifest_at(tip)["version"] != manifest["version"]:
+        # This exact version must still be the one on main.
+        print("Main already has another version. Its own run takes over.", flush=True)
+        return False
+    return True
+
+
+def release_gate(env, event, manifest, read, released_at):
+    """True only for a push that names the version on main as the one to publish."""
+    sha, before = ordinary_push(env, event)
+    wanted = released_at(sha)
+    if wanted == released_at(before):
+        print("No new version to publish.", flush=True)
+        return False
+    require(wanted == manifest["version"], "extension/PUBLISH must name the version in extension/manifest.json")
+    tip = main_tip(sha, read)
+    if tip != sha and released_at(tip) != wanted:
+        print("Main already names another version. Its own run takes over.", flush=True)
+        return False
     return True
 
 
@@ -212,10 +238,8 @@ def target(env):
     return name
 
 
-def stage(send, sleep, name, data, new):
-    endpoint = "/v2/" + name
-    status = STORE + endpoint + ":fetchStatus"
-
+def item(send, name, new):
+    """Checked calls for exactly one store item and one version."""
     def call(url, body=None):
         result = send(url, body)
         require(result.get("name") == name and result.get("itemId") == name.split("/")[-1],
@@ -223,7 +247,7 @@ def stage(send, sleep, name, data, new):
         return result
 
     def fetch():
-        state = call(status)
+        state = call(STORE + "/v2/" + name + ":fetchStatus")
         require(not state.get("takenDown") and not state.get("warned"), "Check store policy status")
         return state
 
@@ -231,6 +255,38 @@ def stage(send, sleep, name, data, new):
         channels = (revision or {}).get("distributionChannels")
         return bool(channels) and revision.get("state") in states and all(
             c.get("crxVersion") == new for c in channels)
+
+    return call, fetch, has
+
+
+def release(send, sleep, name, new):
+    """Publish the version that Google approved and holds as staged. Never submits anything."""
+    call, fetch, has = item(send, name, new)
+    print("Checking existing store revisions", flush=True)
+    state = fetch()
+    if has(state.get("publishedItemRevisionStatus"), ("PUBLISHED",)):
+        print("This version is already public. Nothing to publish.", flush=True)
+        return
+    require(has(state.get("submittedItemRevisionStatus"), ("STAGED",)),
+            "This version is not approved and waiting in the store")
+    print("Publishing the approved version once", flush=True)
+    # For a staged item this call publishes. It starts no new review.
+    call(STORE + "/v2/" + name + ":publish", {"publishType": "DEFAULT_PUBLISH", "blockOnWarnings": True})
+    for _ in range(POLLS):
+        state = fetch()
+        if has(state.get("publishedItemRevisionStatus"), ("PUBLISHED",)):
+            print("Public in the Chrome Web Store.", flush=True)
+            return
+        require("submittedItemRevisionStatus" not in state
+                or has(state["submittedItemRevisionStatus"], ("STAGED", "PUBLISHED")),
+                "Unexpected review state after publishing")
+        sleep(10)
+    raise Stop("Publishing not confirmed before timeout; check dashboard")
+
+
+def stage(send, sleep, name, data, new):
+    endpoint = "/v2/" + name
+    call, fetch, has = item(send, name, new)
 
     def inspect(state=None):
         state = state or fetch()
@@ -294,7 +350,7 @@ def stage(send, sleep, name, data, new):
             require(revision.get("state") in ("PENDING_REVIEW", "STAGED"),
                     "Review rejected or unexpected state")
             # A review can take days. Google holds the version after approval.
-            print("Submitted for staged review. Publish it in the dashboard after approval.", flush=True)
+            print("Submitted for staged review. After approval name this version in extension/PUBLISH.", flush=True)
             return
         sleep(10)
     raise Stop("Submission not confirmed before timeout; check dashboard")
@@ -317,8 +373,19 @@ def main():
     def manifest_at(revision):
         return load_manifest(github("contents/extension/manifest.json?ref=" + revision, raw=True))
 
+    def released_at(revision):
+        # A missing file means that nothing was ever published this way.
+        names = {entry["name"] for entry in github("contents/extension?ref=" + revision)}
+        if "PUBLISH" not in names:
+            return None
+        text = github("contents/extension/PUBLISH?ref=" + revision, raw=True).decode("ascii").strip()
+        version(text)
+        return text
+
     manifest = manifest_at(sha)
     submit = push_gate(env, event, manifest, github, manifest_at)
+    # A raised version is submitted first. Publishing it is a later push of its own.
+    publish = not submit and release_gate(env, event, manifest, github, released_at)
     if sys.argv[1:] == ["check"]:
         require(subprocess.check_output(["git", "rev-parse", "HEAD"]).decode().strip() == sha
                 and load_manifest(Path("extension/manifest.json").read_bytes()) == manifest,
@@ -327,6 +394,14 @@ def main():
             verify_permissions(manifest)
         with open(env["GITHUB_OUTPUT"], "a") as output:
             print(f"submit={str(submit).lower()}", file=output)
+            print(f"publish={str(publish).lower()}", file=output)
+        return
+    if sys.argv[1:] == ["release"]:
+        if publish:
+            name = target(env)
+            print("Requesting short-lived publisher access", flush=True)
+            token = access_token(env, request)
+            release(lambda url, body: request(url, token, body), time.sleep, name, manifest["version"])
         return
     require(sys.argv[1:] == ["stage"], "Invalid mode")
     if not submit:
