@@ -1,9 +1,9 @@
-name: Chrome Web Store staged review
+name: Chrome Web Store
 
 on:
   push:
     branches: [main]
-    paths: [extension/manifest.json]
+    paths: [extension/manifest.json, extension/PUBLISH]
   workflow_dispatch: {}
 
 permissions: {}
@@ -28,12 +28,13 @@ jobs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
       sha256: ${{ steps.build.outputs.sha256 }}
       submit: ${{ steps.gate.outputs.submit }}
+      publish: ${{ steps.gate.outputs.publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Submit only if this push raised the extension version
+      - name: Submit a raised version, or publish the one named in extension/PUBLISH
         if: github.event_name == 'push'
         id: gate
         env:
@@ -89,7 +90,7 @@ jobs:
           [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
           gh api "repos/openinterpreter/interpreter-extension/contents/.github/cws/stage.py?ref=$GITHUB_SHA" \
             -H 'Accept: application/vnd.github.raw+json' > "$RUNNER_TEMP/stage.py"
-          echo "d4a31d6a597891d6f47f2760a1c97cc7a711417f60f0552d005c9bab64d5433e  $RUNNER_TEMP/stage.py" | sha256sum --check --status
+          echo "5a5574d18c0e9e0eae741a2525f6f0aa2b381b4c7f3f54ae8995aa296b2e256f  $RUNNER_TEMP/stage.py" | sha256sum --check --status
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build.outputs.artifact }}
@@ -107,3 +108,38 @@ jobs:
           GCP_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
           GCP_SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
         run: python3 -I "$RUNNER_TEMP/stage.py" stage
+
+  # Google approved the version and holds it. This only makes it public.
+  release:
+    needs: build
+    if: >-
+      github.repository == 'openinterpreter/interpreter-extension' &&
+      github.event.repository.fork == false && github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.event.deleted == false && github.workflow_sha == github.sha &&
+      needs.build.outputs.submit == 'false' && needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: chrome-web-store
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Fetch only the independently pinned publisher, without checkout
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/openinterpreter/interpreter-extension/contents/.github/cws/stage.py?ref=$GITHUB_SHA" \
+            -H 'Accept: application/vnd.github.raw+json' > "$RUNNER_TEMP/stage.py"
+          echo "5a5574d18c0e9e0eae741a2525f6f0aa2b381b4c7f3f54ae8995aa296b2e256f  $RUNNER_TEMP/stage.py" | sha256sum --check --status
+      - name: Publish the approved version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CWS_PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+          CWS_ITEM_ID: ${{ vars.CWS_ITEM_ID }}
+          CWS_TARGET_SHA256: ${{ vars.CWS_TARGET_SHA256 }}
+          GCP_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
+        run: python3 -I "$RUNNER_TEMP/stage.py" release

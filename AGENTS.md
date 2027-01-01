@@ -34,5 +34,6 @@ Browser tests use the pinned Chromium runtime and a display. See [CI](.github/wo
 
 Raising the version in `extension/manifest.json` on `main` submits the
 verified store ZIP for staged review. Update `extension/CHANGELOG.md` for
-that release. Publishing after approval is manual. See the
+that release. After Google approves it, write the version into
+`extension/PUBLISH` on `main` to make it public. See the
 [store workflow](.github/cws/README.md).
