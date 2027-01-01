@@ -1,8 +1,6 @@
 # Contributing
 
-See [PLAYWRITER_AGENTS.md](./PLAYWRITER_AGENTS.md) for development setup, workflows, and guidelines.
-
-For the full combined instructions (including shared coding standards), see [AGENTS.md](./AGENTS.md).
+See [AGENTS.md](./AGENTS.md) for the extension build and tests.
 
 This project is maintained as a derivative of
 [remorses/playwriter](https://github.com/remorses/playwriter). Preserve the
