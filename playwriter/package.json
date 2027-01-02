@@ -35,7 +35,7 @@
     "@vitest/ui": "^4.0.8",
     "bippy": "^0.5.27",
     "devtools-protocol": "^0.0.1568893",
-    "image-size": "^2.0.2",
+    "image-size": "^2.0.3",
     "kitty-graphics-agent": "^0.0.5",
     "marked": "^17.0.1",
     "mcp-extension": "workspace:^",
