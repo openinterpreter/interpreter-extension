@@ -40,7 +40,7 @@
     "marked": "^17.0.1",
     "mcp-extension": "workspace:^",
     "vite-node": "^5.0.0",
-    "vitest": "^4.0.8"
+    "vitest": "^4.1.11"
   },
   "dependencies": {
     "@hono/node-server": "^1.19.6",
