@@ -1,17 +1,15 @@
-<div align='center'>
-    <br/>
-    <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="banner-dark.png" />
-        <source media="(prefers-color-scheme: light)" srcset="banner.png" />
-    <img src="banner.png" alt="Interpreter Chrome Extension - browser automation for your own Chrome" width="400" height="278" />
-    </picture>
-    <br/>
-    <br/>
-    <p>Let your agents control your own Chrome, via CLI or MCP. Your logins, extensions, cookies — already there.</p>
-    <br/>
-</div>
+# Interpreter for Chrome
 
-Other browser MCPs spawn a fresh Chrome — no logins, no extensions, instantly flagged by bot detectors, double the memory. Interpreter Chrome Extension connects to **your running browser** instead. One Chrome extension, full Playwright API, everything you're already logged into.
+The Chrome extension lets the Interpreter desktop app read and control eligible
+tabs in your existing Chrome profile when you allow it.
+
+[Install Interpreter from the Chrome Web Store](https://chromewebstore.google.com/detail/interpreter/bboaaphdpllilofamfpommlbafpellnb).
+
+Open the Interpreter desktop app, then click **Connect to Interpreter** on the
+extension's setup page and allow the Chrome prompt.
+
+See the [Interpreter browser guide](https://www.openinterpreter.com/docs/desktop/browser)
+for permissions and troubleshooting.
 
 ## Project lineage
 
@@ -27,28 +25,32 @@ The repository also pins the Playwriter-maintained
 Clone with `--recurse-submodules`, or run `git submodule update --init` before
 building the fork. See [NOTICE](./NOTICE) for the public attribution boundary.
 
-## Installation
+## Playwriter development reference
 
-1. [**Install Extension**](https://chromewebstore.google.com/detail/playwriter-mcp/jfeammnjpkecdekppnclgkkffahnhfhe) from Chrome Web Store
+This repository also contains Playwriter's CLI, MCP integration, and development
+extension. These examples use a Playwriter setup separate from the Chrome Web
+Store extension for Interpreter.
 
-2. Click extension icon on a tab → turns green when connected
+<details>
+<summary>Playwriter setup and examples</summary>
 
-3. Install the CLI and start automating the browser:
+<picture>
+    <source media="(prefers-color-scheme: dark)" srcset="banner-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="banner.png" />
+    <img src="banner.png" alt="Playwriter browser automation MCP" width="400" height="278" />
+</picture>
 
-   ```bash
-   npm i -g playwriter
-   playwriter -s 1 -e 'await page.goto("https://example.com")'
-   ```
-
-4. Install the skill so your agent knows how to use the Interpreter Chrome Extension workflow:
-   ```bash
-   npx -y skills add remorses/playwriter
-   ```
-
-## Quick Start
+### Playwriter CLI setup
 
 ```bash
-playwriter browser start  # starts Chrome for Testing/Chromium with bundled Interpreter Chrome Extension
+npm i -g playwriter
+npx -y skills add remorses/playwriter
+```
+
+### Quick Start
+
+```bash
+playwriter browser start  # starts Chrome for Testing/Chromium with the bundled development extension
 playwriter session new  # creates stateful sandbox, outputs session id (e.g. 1)
 playwriter -s 1 -e 'await page.goto("https://example.com")'
 playwriter -s 1 -e 'console.log(await snapshot({ page }))'
@@ -57,7 +59,7 @@ playwriter -s 1 -e 'await page.locator("aria-ref=e5").click()'
 
 > **Tip:** Always use single quotes for `-e` to prevent bash from interpreting `$`, backticks, and `\` in your JS code. Use double quotes for strings inside the JS.
 
-## CLI Usage
+### CLI Usage
 
 Each session has **isolated state**. Browser tabs are **shared** across sessions.
 
@@ -92,7 +94,7 @@ console.log({ title, url: page.url() });
 '
 ```
 
-## Examples
+### Examples
 
 Variables in scope: `page`, `context`, `state` (persists between calls), `require`, and Node.js globals.
 
@@ -132,11 +134,11 @@ playwriter -e "await state.editor.edit({ url: 'https://example.com/app.js', oldS
 playwriter -e "await screenshotWithAccessibilityLabels({ page })"
 ```
 
-## MCP Setup
+### MCP Setup
 
-Using the CLI with the skill (step 4 above) is the recommended approach. For direct MCP server configuration, see [MCP.md](./MCP.md).
+Using the CLI with the Playwriter skill is the recommended approach. For direct MCP server configuration, see [MCP.md](./MCP.md).
 
-## Visual Labels
+### Visual Labels
 
 Vimium-style labels for AI agents to identify elements:
 
@@ -148,11 +150,11 @@ await page.locator('aria-ref=e5').click()
 
 Color-coded: yellow=links, orange=buttons, coral=inputs, pink=checkboxes, peach=sliders, salmon=menus, amber=tabs.
 
-## Comparison
+### Comparison
 
-### vs Playwright MCP
+#### vs Playwright MCP
 
-|               | Playwright MCP    | Interpreter Chrome Extension      |
+|               | Playwright MCP    | Playwriter      |
 | ------------- | ----------------- | --------------------------------- |
 | Browser       | Spawns new Chrome | **Uses your Chrome**              |
 | Extensions    | None              | Your existing ones                |
@@ -160,7 +162,7 @@ Color-coded: yellow=links, orange=buttons, coral=inputs, pink=checkboxes, peach=
 | Bot detection | Always detected   | Can bypass (disconnect extension) |
 | Collaboration | Separate window   | Same browser as user              |
 
-|                 | Playwright CLI      | Interpreter Chrome Extension |
+|                 | Playwright CLI      | Playwriter |
 | --------------- | ------------------- | ----------------------------- |
 | Browser         | Spawns new browser  | **Uses your Chrome**          |
 | Login state     | Fresh               | Already logged in             |
@@ -170,26 +172,26 @@ Color-coded: yellow=links, orange=buttons, coral=inputs, pink=checkboxes, peach=
 | Capabilities    | Limited command set | Anything Playwright can do    |
 | Raw CDP access  | No                  | Yes                           |
 
-### vs BrowserMCP
+#### vs BrowserMCP
 
-|               | BrowserMCP          | Interpreter Chrome Extension |
+|               | BrowserMCP          | Playwriter |
 | ------------- | ------------------- | ------------------------ |
 | Tools         | 12+ dedicated tools | 1 `execute` tool         |
 | API           | Limited actions     | Full Playwright          |
 | Context usage | High (tool schemas) | Low                      |
 | LLM knowledge | Must learn tools    | Already knows Playwright |
 
-### vs Antigravity (Jetski)
+#### vs Antigravity (Jetski)
 
-|          | Jetski                       | Interpreter Chrome Extension |
+|          | Jetski                       | Playwriter |
 | -------- | ---------------------------- | ---------------- |
 | Tools    | 17+ tools                    | 1 tool           |
 | Subagent | Spawns for each browser task | Direct execution |
 | Latency  | High (agent overhead)        | Low              |
 
-### vs Claude Browser Extension
+#### vs Claude Browser Extension
 
-|                      | Claude Extension     | Interpreter Chrome Extension |
+|                      | Claude Extension     | Playwriter |
 | -------------------- | -------------------- | ----------------------- |
 | Agent support        | Claude only          | Any MCP client          |
 | Windows WSL          | No                   | Yes                     |
@@ -200,9 +202,9 @@ Color-coded: yellow=links, orange=buttons, coral=inputs, pink=checkboxes, peach=
 | Network interception | Limited              | Full                    |
 | Raw CDP access       | No                   | Yes                     |
 
-### vs Built-in Chrome CDP (`--remote-debugging-port`)
+#### vs Built-in Chrome CDP (`--remote-debugging-port`)
 
-|                       | Built-in CDP                          | Interpreter Chrome Extension |
+|                       | Built-in CDP                          | Playwriter |
 | --------------------- | ------------------------------------- | ---------------------------- |
 | Setup                 | Restart Chrome with special flags     | Click extension icon         |
 | Confirmation dialog   | Shows automation infobar agents can't dismiss | No blocking dialog   |
@@ -210,9 +212,9 @@ Color-coded: yellow=links, orange=buttons, coral=inputs, pink=checkboxes, peach=
 | User disruption       | Banners appear mid-workflow           | Silent — no interruption     |
 | Existing session      | Must relaunch Chrome (lose state)     | Uses your running browser    |
 
-> Chrome's `--remote-debugging-port` flag shows a persistent "controlled by automated software" banner that agents cannot dismiss. It pops up in the middle of your workflow whenever you're using the browser. Interpreter Chrome Extension runs silently — agents work autonomously without any confirmation dialogs, so you're never interrupted.
+> Chrome's `--remote-debugging-port` flag shows a persistent "controlled by automated software" banner that agents cannot dismiss. It pops up in the middle of your workflow whenever you're using the browser. Playwriter uses the extension connection described below.
 
-## Architecture
+### Architecture
 
 ```
 +---------------------+     +-------------------+     +-----------------+
@@ -231,7 +233,7 @@ Color-coded: yellow=links, orange=buttons, coral=inputs, pink=checkboxes, peach=
 +---------------------+     (no extension click)      +-----------------+
 ```
 
-## Remote Access
+### Remote Access
 
 Control Chrome on a remote machine over the internet using [traforo](https://traforo.dev) tunnels:
 
@@ -251,15 +253,15 @@ playwriter -s 1 -e 'await page.goto("https://example.com")'
 
 Also works on a LAN without traforo (`PLAYWRITER_HOST=192.168.1.10`). Full guide with use cases (remote Mac mini, user support, multi-machine control): [docs/remote-access.md](./docs/remote-access.md)
 
-## Security
+### Security
 
 - **Local only**: WebSocket server on `localhost:19988`
 - **Origin validation**: Only our extension IDs allowed (browsers can't spoof Origin)
 - **Explicit consent**: Only tabs where you clicked the extension icon
 - **Visible automation**: Chrome shows automation banner on controlled tabs
-- **No remote access**: Malicious websites cannot connect
+- **Local by default**: Remote use requires the separate setup above
 
-## Playwright API
+### Playwright API
 
 Connect programmatically (without CLI):
 
@@ -287,7 +289,7 @@ npx -y playwriter serve --host 127.0.0.1
 const browser = await chromium.connectOverCDP('http://127.0.0.1:19988')
 ```
 
-## Troubleshooting
+### Troubleshooting
 
 View relay server logs to debug issues:
 
@@ -304,14 +306,16 @@ Example: summarize CDP traffic counts by direction + method:
 jq -r '.direction + "\t" + (.message.method // "response")' ~/.playwriter/cdp.jsonl | uniq -c
 ```
 
-## Support
-
-If Interpreter Chrome Extension is useful to you, consider [sponsoring the project](https://github.com/sponsors/remorses).
-
-## Known Issues
+### Known Issues
 
 - If all pages return `about:blank`, restart Chrome (Chrome bug in `chrome.debugger` API)
 - Browser may switch to light mode on connect ([Playwright issue](https://github.com/microsoft/playwright/issues/37627))
+
+</details>
+
+## Support
+
+You can [sponsor Playwriter's maintainer](https://github.com/sponsors/remorses).
 
 ## License and security
 
