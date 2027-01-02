@@ -45,7 +45,7 @@
   "dependencies": {
     "@hono/node-server": "^1.19.6",
     "@hono/node-ws": "^1.2.0",
-    "@modelcontextprotocol/sdk": "^1.25.2",
+    "@modelcontextprotocol/sdk": "^1.32.0",
     "@xmorse/playwright-core": "workspace:^",
     "acorn": "^8.15.0",
     "async-sema": "^3.1.1",
